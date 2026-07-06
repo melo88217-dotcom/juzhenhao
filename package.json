@@ -1,0 +1,11 @@
+{
+  "name": "juzhenhao-local",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "check:ports": "node scripts/check-ports.js",
+    "dev:safe": "node scripts/dev-safe.cjs",
+    "dev:frontend": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/start-component.ps1 -Component frontend",
+    "dev:backend": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/start-component.ps1 -Component backend"
+  }
+}

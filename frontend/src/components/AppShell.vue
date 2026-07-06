@@ -1,0 +1,128 @@
+<script setup lang="ts">
+import {
+  BarChart3,
+  Bell,
+  BookOpenCheck,
+  Building2,
+  ChevronDown,
+  CircleUserRound,
+  Database,
+  FileVideo,
+  Gauge,
+  LogOut,
+  MonitorCog,
+  Send,
+  Settings,
+  UsersRound,
+} from '@lucide/vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+
+import { apiFetch, getStoredUser, logout } from '../api'
+import type { CollectionSchedule, ExecutorCommand, RuntimeStatus } from '../types'
+
+const route = useRoute()
+const userOpen = ref(false)
+const user = getStoredUser()
+const runtime = ref<RuntimeStatus | null>(null)
+const schedule = ref<CollectionSchedule | null>(null)
+const commands = ref<ExecutorCommand[]>([])
+let statusTimer: number | undefined
+
+const navigation = [
+  { path: '/', label: '仪表盘', icon: Gauge },
+  { path: '/accounts', label: '账号管理', icon: UsersRound },
+  { path: '/assets', label: '素材管理', icon: FileVideo },
+  { path: '/publish', label: '矩阵发布', icon: Send },
+  { path: '/tasks', label: '任务管理', icon: BookOpenCheck },
+  { path: '/data', label: '数据中心', icon: BarChart3 },
+  { path: '/executors', label: '执行终端', icon: MonitorCog },
+  { path: '/settings', label: '系统设置', icon: Settings },
+]
+
+const currentTitle = computed(() => String(route.meta.title ?? '工作台'))
+const currentNav = computed(() => navigation.find((item) => item.path === route.path))
+const activeCommands = computed(() => commands.value.filter((item) => ['running', 'waiting_human'].includes(item.status)).length)
+const queuedCommands = computed(() => commands.value.filter((item) => item.status === 'queued').length)
+const dataModeText = computed(() => runtime.value?.data_mode === 'demo' ? '演示数据' : runtime.value?.data_mode === 'mixed' ? '混合数据' : '真实数据')
+const scheduleText = computed(() => !schedule.value?.enabled ? '自动同步已关闭' : `每日同步：${schedule.value.times.join('、')}`)
+async function loadStatus() {
+  try {
+    ;[runtime.value, schedule.value, commands.value] = await Promise.all([
+      apiFetch<RuntimeStatus>('/settings/runtime'),
+      apiFetch<CollectionSchedule>('/settings/collection-schedule'),
+      apiFetch<ExecutorCommand[]>('/executors/commands?limit=500'),
+    ])
+  } catch { /* 页面自身会显示业务错误，状态栏保持上次结果 */ }
+}
+onMounted(async () => { await loadStatus(); statusTimer = window.setInterval(loadStatus, 15000) })
+onUnmounted(() => { if (statusTimer) window.clearInterval(statusTimer) })
+</script>
+
+<template>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark"><Building2 :size="25" :stroke-width="1.8" /></span>
+        <span class="brand-copy"><strong>致雅传媒</strong><small>矩阵管理平台</small></span>
+      </div>
+      <div class="nav-label">工作台</div>
+      <nav class="nav-list" aria-label="主导航">
+        <RouterLink
+          v-for="item in navigation"
+          :key="item.path"
+          :to="item.path"
+          class="nav-item"
+          :class="{ active: route.path === item.path }"
+        >
+          <component :is="item.icon" :size="18" :stroke-width="1.8" />
+          <span>{{ item.label }}</span>
+        </RouterLink>
+      </nav>
+      <div class="sidebar-spacer" />
+      <div class="sidebar-security">
+        <Database :size="15" />
+        <span>局域网私有部署</span>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <header class="topbar">
+        <div class="topbar-title">
+          <component :is="currentNav?.icon || Gauge" :size="18" />
+          <strong>{{ currentTitle }}</strong>
+          <span class="topbar-date">{{ new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' }) }}</span>
+        </div>
+        <div class="topbar-actions">
+          <span v-if="runtime" class="data-mode" :class="runtime.data_mode">{{ dataModeText }}</span>
+          <button class="icon-button notification" aria-label="通知">
+            <Bell :size="18" />
+            <span>3</span>
+          </button>
+          <div class="user-menu">
+            <button class="user-trigger" @click="userOpen = !userOpen">
+              <span class="user-avatar">{{ user?.display_name?.slice(0, 1) || '致' }}</span>
+              <span class="user-copy"><strong>{{ user?.display_name || '运营人员' }}</strong><small>{{ user?.role === 'super_admin' ? '超级管理员' : '运营人员' }}</small></span>
+              <ChevronDown :size="14" />
+            </button>
+            <div v-if="userOpen" class="user-popover">
+              <div><CircleUserRound :size="16" /> {{ user?.username }}</div>
+              <button @click="logout"><LogOut :size="15" /> 退出登录</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="content-area">
+        <slot />
+      </main>
+
+      <footer class="statusbar">
+        <span><i class="status-dot success" /> 系统状态正常</span>
+        <span>执行中 <b>{{ activeCommands }}</b></span>
+        <span>队列中 <b>{{ queuedCommands }}</b></span>
+        <span class="statusbar-right">{{ scheduleText }}</span>
+      </footer>
+    </section>
+  </div>
+</template>

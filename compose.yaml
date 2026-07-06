@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zhiyamedia
+      POSTGRES_USER: zhiyamedia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zhiyamedia -d zhiyamedia"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [matrix-internal]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks: [matrix-internal]
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      APP_NAME: 致雅传媒矩阵管理平台
+      DATABASE_URL: postgresql+psycopg://zhiyamedia:${POSTGRES_PASSWORD}@postgres:5432/zhiyamedia
+      JWT_SECRET: ${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?请在 .env 中设置 BOOTSTRAP_ADMIN_PASSWORD}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      STORAGE_PATH: /data/storage
+      CORS_ORIGINS: http://${LAN_HOST:-localhost}
+      SCHEDULER_ENABLED: "true"
+      SCHEDULER_POLL_SECONDS: ${SCHEDULER_POLL_SECONDS:-30}
+      DAILY_SYNC_HOUR: ${DAILY_SYNC_HOUR:-6}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - ${STORAGE_HOST_PATH:-./storage}:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [matrix-internal]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    depends_on: [backend]
+    networks: [matrix-internal]
+
+networks:
+  matrix-internal:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
