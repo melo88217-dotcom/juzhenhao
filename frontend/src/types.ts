@@ -93,7 +93,7 @@ export interface Video {
 
 export interface Dashboard {
   stats: Array<{ key: string; label: string; value: number | null; delta: number | null; format: string; updated_at: string | null }>
-  platforms: Array<{ platform: Platform; accounts: number; followers: number | null; plays: number | null; likes: number | null; comments: number | null }>
+  platforms: Array<{ platform: Platform; accounts: number; followers: number | null; plays: number | null; video_plays: number | null; image_plays: number | null; likes: number | null; comments: number | null }>
   trend: MetricPoint[]
   calendar: Array<{ date: string; count: number; completed: number; failed: number }>
   recent_tasks: PublishTask[]
@@ -142,4 +142,28 @@ export interface RuntimeStatus {
   app_env: string
   data_mode: 'real' | 'demo' | 'mixed'
   seed_demo_data: boolean
+}
+
+export type InteractionType = 'direct_message' | 'comment' | 'comment_reply'
+
+export interface Interaction {
+  id: string
+  account_id: string
+  account_name: string | null
+  platform: Platform | null
+  platform_message_id: string
+  interaction_type: InteractionType
+  sender_name: string
+  sender_avatar_url: string | null
+  content: string
+  subject_title: string | null
+  platform_url: string | null
+  occurred_at: string
+  collected_at: string
+  is_read: boolean
+}
+
+export interface InteractionSummary {
+  unread: number
+  total: number
 }

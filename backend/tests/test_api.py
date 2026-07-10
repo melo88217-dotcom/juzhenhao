@@ -38,17 +38,41 @@ def test_dashboard_and_drilldown() -> None:
         dashboard = client.get("/api/dashboard?days=7", headers=headers)
         assert dashboard.status_code == 200
         payload = dashboard.json()
-        assert len(payload["stats"]) == 6
+        assert len(payload["stats"]) == 7
+        assert {item["key"] for item in payload["stats"]} >= {"videoPlays", "imagePlays"}
         assert len(payload["platforms"]) == 4
         assert {item["platform"] for item in payload["platforms"]} == {
             "douyin", "wechat_channels", "xiaohongshu", "kuaishou"
         }
+        assert all("video_plays" in item and "image_plays" in item for item in payload["platforms"])
         assert len(payload["trend"]) == 7
         accounts = client.get("/api/accounts", headers=headers).json()
         assert len(accounts) >= 10
         detail = client.get(f"/api/accounts/{accounts[0]['id']}", headers=headers)
         assert detail.status_code == 200
         assert len(detail.json()["snapshots"]) == 31
+
+
+def test_dashboard_can_be_scoped_to_one_account() -> None:
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        accounts = client.get("/api/accounts", headers=headers).json()
+        tasks = client.get("/api/tasks", headers=headers).json()
+        account_id = tasks[0]["jobs"][0]["account_id"]
+        account = next(item for item in accounts if item["id"] == account_id)
+
+        response = client.get(f"/api/dashboard?days=7&account_id={account_id}", headers=headers)
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        stats = {item["key"]: item["value"] for item in payload["stats"]}
+        assert stats["accounts"] == 1
+        assert stats["followers"] == account["latest_metrics"]["followers"]
+        assert sum(item["accounts"] for item in payload["platforms"]) == 1
+        assert payload["trend"][-1]["followers"] == account["latest_metrics"]["followers"]
+        assert [item["id"] for item in payload["account_health"]] == [account_id]
+        assert payload["recent_tasks"]
+        assert all(any(job["account_id"] == account_id for job in task["jobs"]) for task in payload["recent_tasks"])
 
 
 def test_bilibili_is_not_available_for_new_accounts() -> None:
@@ -629,8 +653,54 @@ def test_scheduler_tick_reports_queued_work() -> None:
     with SessionLocal() as db:
         result = task_queue.run_scheduler_tick(db, now=utc_now(), sync_hour=23)
         db.rollback()
-    assert set(result) == {"publish_jobs", "account_syncs"}
+    assert set(result) == {"publish_jobs", "account_syncs", "interaction_checks"}
     assert all(isinstance(value, int) for value in result.values())
+
+
+def test_interaction_scheduler_skips_xiaohongshu_without_creator_inbox() -> None:
+    assert {platform.value for platform in task_queue.INTERACTION_PLATFORMS} == {
+        "douyin", "wechat_channels", "kuaishou",
+    }
+
+
+def test_first_douyin_comment_scan_builds_baseline_and_next_scan_only_adds_new_comments() -> None:
+    suffix = uuid4().hex
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post("/api/executors", headers=headers, json={"name": f"评论基线终端-{suffix}"}).json()
+        account = client.post("/api/accounts", headers=headers, json={
+            "platform": "douyin", "handle": f"comment-baseline-{suffix}",
+            "display_name": "评论基线账号", "executor_id": node["id"], "tags": [],
+        }).json()
+
+        def report(messages: list[dict]) -> None:
+            with SessionLocal() as db:
+                command = ExecutorCommand(
+                    executor_id=node["id"], account_id=account["id"], kind="collect_interactions",
+                    status="running", payload={"platform": "douyin"},
+                )
+                db.add(command); db.commit(); command_id = command.id
+            response = client.post(
+                f"/api/executors/commands/{command_id}/report",
+                headers={"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]},
+                json={"status": "completed", "result": {"messages": messages, "comment_scan_complete": True}},
+            )
+            assert response.status_code == 204, response.text
+
+        old_comment = {
+            "platform_message_id": "douyin-comment-old", "interaction_type": "comment",
+            "sender_name": "老用户", "content": "历史评论", "occurred_at": "2026-07-01T08:00:00Z",
+        }
+        report([old_comment])
+        assert client.get(f"/api/interactions?account_id={account['id']}", headers=headers).json() == []
+
+        new_comment = {
+            "platform_message_id": "douyin-comment-new", "interaction_type": "comment",
+            "sender_name": "新用户", "content": "刚刚评论", "occurred_at": "2026-07-08T08:00:00Z",
+        }
+        report([old_comment, new_comment])
+        items = client.get(f"/api/interactions?account_id={account['id']}", headers=headers).json()
+        assert [(item["platform_message_id"], item["is_read"]) for item in items] == [("douyin-comment-new", False)]
 
 
 def test_publish_schedule_with_timezone_is_stored_as_utc() -> None:
@@ -820,6 +890,92 @@ def test_partial_account_collection_saves_metrics_and_keeps_warning_health() -> 
         assert saved.last_synced_at is not None
         assert command.status == "partial"
         assert command.completed_at is not None
+
+
+def test_dashboard_uses_collected_work_rows_for_recent_video_and_image_play_totals() -> None:
+    suffix = uuid4().hex
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        account = client.post(
+            "/api/accounts",
+            headers=headers,
+            json={
+                "platform": "wechat_channels",
+                "handle": f"work-rollup-{suffix}",
+                "display_name": "作品汇总账号",
+            },
+        ).json()
+        with SessionLocal() as db:
+            db_account = db.get(PlatformAccount, account["id"])
+            assert db_account is not None
+            db_account.health_status = "warning"
+            db_account.login_valid = True
+            db.add_all([
+                Video(
+                    account_id=account["id"],
+                    platform_video_id=f"video-recent-{suffix}",
+                    title="近7日视频",
+                    published_at=utc_now() - timedelta(days=2),
+                    plays=100,
+                    likes=10,
+                    comments=1,
+                    is_published=True,
+                    raw_payload={"raw_payload": {"content_type": "video"}},
+                ),
+                Video(
+                    account_id=account["id"],
+                    platform_video_id=f"image-recent-{suffix}",
+                    title="近7日图文",
+                    published_at=utc_now() - timedelta(days=3),
+                    plays=30,
+                    likes=4,
+                    comments=2,
+                    is_published=True,
+                    raw_payload={"raw_payload": {"content_type": "image"}},
+                ),
+                Video(
+                    account_id=account["id"],
+                    platform_video_id=f"video-month-{suffix}",
+                    title="近30日视频",
+                    published_at=utc_now() - timedelta(days=12),
+                    plays=70,
+                    likes=7,
+                    comments=1,
+                    is_published=True,
+                    raw_payload={"raw_payload": {"content_type": "video"}},
+                ),
+                Video(
+                    account_id=account["id"],
+                    platform_video_id=f"video-old-{suffix}",
+                    title="30日前视频",
+                    published_at=utc_now() - timedelta(days=40),
+                    plays=999,
+                    likes=99,
+                    comments=9,
+                    is_published=True,
+                    raw_payload={"raw_payload": {"content_type": "video"}},
+                ),
+            ])
+            db.commit()
+
+        seven = client.get(f"/api/dashboard?days=7&account_id={account['id']}", headers=headers)
+        assert seven.status_code == 200, seven.text
+        seven_payload = seven.json()
+        seven_stats = {item["key"]: item for item in seven_payload["stats"]}
+        assert seven_stats["videoPlays"]["value"] == 100
+        assert seven_stats["imagePlays"]["value"] == 30
+        assert seven_stats["likes"]["value"] == 14
+        assert seven_stats["comments"]["value"] == 3
+        wechat_summary = next(item for item in seven_payload["platforms"] if item["platform"] == "wechat_channels")
+        assert wechat_summary["video_plays"] == 100
+        assert wechat_summary["image_plays"] == 30
+        assert seven_payload["account_health"][0]["health_status"] == "healthy"
+
+        thirty = client.get(f"/api/dashboard?days=30&account_id={account['id']}", headers=headers)
+        assert thirty.status_code == 200, thirty.text
+        thirty_stats = {item["key"]: item for item in thirty.json()["stats"]}
+        assert thirty_stats["videoPlays"]["value"] == 170
+        assert thirty_stats["imagePlays"]["value"] == 30
 
 
 def test_manual_sync_reuses_active_command_and_exposes_status() -> None:

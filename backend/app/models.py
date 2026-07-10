@@ -61,6 +61,12 @@ class JobStatus(str, enum.Enum):
     cancelled = "cancelled"
 
 
+class InteractionType(str, enum.Enum):
+    direct_message = "direct_message"
+    comment = "comment"
+    comment_reply = "comment_reply"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -96,8 +102,68 @@ class PlatformAccount(Base):
 
     snapshots: Mapped[list[AccountMetricSnapshot]] = relationship(back_populates="account", cascade="all, delete-orphan")
     videos: Mapped[list[Video]] = relationship(back_populates="account", cascade="all, delete-orphan")
+    interactions: Mapped[list[InteractionMessage]] = relationship(back_populates="account", cascade="all, delete-orphan")
 
     __table_args__ = (UniqueConstraint("platform", "handle", name="uq_platform_handle"),)
+
+
+class InteractionMessage(Base):
+    __tablename__ = "interaction_messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    account_id: Mapped[str] = mapped_column(ForeignKey("platform_accounts.id", ondelete="CASCADE"), index=True)
+    platform_message_id: Mapped[str] = mapped_column(String(200))
+    interaction_type: Mapped[InteractionType] = mapped_column(Enum(InteractionType), index=True)
+    sender_name: Mapped[str] = mapped_column(String(160), default="未知用户")
+    sender_avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    content: Mapped[str] = mapped_column(Text, default="")
+    subject_title: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    platform_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    collected_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+    account: Mapped[PlatformAccount] = relationship(back_populates="interactions")
+    __table_args__ = (
+        UniqueConstraint("account_id", "platform_message_id", name="uq_account_platform_message"),
+    )
+
+
+class InteractionPollingState(Base):
+    __tablename__ = "interaction_polling_states"
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    next_check_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class InteractionBaseline(Base):
+    __tablename__ = "interaction_baselines"
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    baseline_kind: Mapped[str] = mapped_column(String(40), primary_key=True)
+    established_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class InteractionSeenItem(Base):
+    __tablename__ = "interaction_seen_items"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), index=True
+    )
+    platform_message_id: Mapped[str] = mapped_column(String(200))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    __table_args__ = (
+        UniqueConstraint("account_id", "platform_message_id", name="uq_seen_account_message"),
+    )
 
 
 class AccountArchive(Base):

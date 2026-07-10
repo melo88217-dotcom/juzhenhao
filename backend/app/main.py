@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
 from .database import Base, SessionLocal, engine, ensure_schema_compatibility
-from .routers import accounts, assets, audit, auth, dashboard, data_export, executors, settings as settings_router, tasks, users, videos
+from .routers import accounts, assets, audit, auth, dashboard, data_export, executors, interactions, settings as settings_router, tasks, users, videos
 from .seed import initialize_database
 from .services.task_queue import run_scheduler_tick
 from .services.collection_schedule import get_collection_schedule
@@ -71,6 +71,7 @@ for api_router in (
     dashboard.router,
     accounts.router,
     videos.router,
+    interactions.router,
     assets.router,
     tasks.router,
     executors.router,

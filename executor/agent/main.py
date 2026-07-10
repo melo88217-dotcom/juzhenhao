@@ -89,6 +89,15 @@ class ExecutorAgent:
             elif command["kind"] == "collect_video":
                 result = adapter.collect_video(command["payload"])
                 self.client.report(command["id"], status="completed", result=result)
+            elif command["kind"] == "collect_interactions":
+                result = adapter.collect_interactions(command["payload"])
+                partial = result.get("completeness") == "partial"
+                self.client.report(
+                    command["id"],
+                    status="partial" if partial else "completed",
+                    result=result,
+                    requires_human_reason=result.get("missing_reason") if partial else None,
+                )
             else:
                 self.client.report(command["id"], status="failed", error_message=f"不支持的命令类型：{command['kind']}")
         except Exception as exc:  # The agent must report page/login failures rather than retry blindly.
@@ -121,7 +130,7 @@ class ExecutorAgent:
                 result=result,
                 requires_human_reason="已使用普通 Chrome 打开发布页面，请人工上传、填写并完成最终发布",
             )
-        elif command["kind"] in {"collect_account", "collect_video"}:
+        elif command["kind"] in {"collect_account", "collect_video", "collect_interactions"}:
             self.client.report(
                 command["id"],
                 status="failed",

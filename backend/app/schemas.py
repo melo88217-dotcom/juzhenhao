@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .models import ACTIVE_PLATFORMS, HealthStatus, JobStatus, Platform, Role
+from .models import ACTIVE_PLATFORMS, HealthStatus, InteractionType, JobStatus, Platform, Role
 
 
 def reject_inactive_platform(value: Platform | None) -> Platform | None:
@@ -123,6 +123,28 @@ class VideoOut(ORMModel):
     platform: Platform | None = None
 
 
+class InteractionOut(ORMModel):
+    id: str
+    account_id: str
+    platform_message_id: str
+    interaction_type: InteractionType
+    sender_name: str
+    sender_avatar_url: str | None
+    content: str
+    subject_title: str | None
+    platform_url: str | None
+    occurred_at: datetime
+    collected_at: datetime
+    is_read: bool
+    account_name: str | None = None
+    platform: Platform | None = None
+
+
+class InteractionSummary(BaseModel):
+    unread: int
+    total: int
+
+
 class AssetOut(ORMModel):
     id: str
     title: str
@@ -177,6 +199,8 @@ class PlatformSummary(BaseModel):
     accounts: int
     followers: int | None
     plays: int | None
+    video_plays: int | None = None
+    image_plays: int | None = None
     likes: int | None
     comments: int | None
 

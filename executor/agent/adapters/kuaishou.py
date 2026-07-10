@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 from .base import BasePlatformAdapter, PlatformSpec, parse_metric_number
@@ -51,6 +52,7 @@ def parse_kuaishou_home_text(text: str) -> dict[str, Any]:
 
 
 class KuaishouAdapter(BasePlatformAdapter):
+    interaction_comment_url = "https://cp.kuaishou.com/article/comment"
     published_works_url = "https://cp.kuaishou.com/article/manage/video?status=1&from="
     spec = PlatformSpec(
         name="快手", publish_url="https://cp.kuaishou.com/article/publish/video",
@@ -58,6 +60,95 @@ class KuaishouAdapter(BasePlatformAdapter):
         title_selectors=("input[placeholder*='标题']", "input[placeholder*='作品标题']"),
         description_selectors=("textarea[placeholder*='描述']", "[contenteditable='true']"),
     )
+
+    @staticmethod
+    def _select_recent_comment_works(works: list[dict[str, Any]], limit: int = 15) -> list[dict[str, Any]]:
+        return sorted(works, key=lambda item: int(item.get("uploadTime") or 0), reverse=True)[:limit]
+
+    def _normalize_comment_payload(self, work: dict[str, Any], payload: dict[str, Any]) -> list[dict[str, Any]]:
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        work_id = str(work.get("photoId") or "")
+        title = str(work.get("title") or "")[:200] or None
+        messages = []
+        for comment in data.get("list") or []:
+            comment_id = str(comment.get("commentId") or "")
+            content = str(comment.get("content") or "").strip()
+            if not comment_id or not content:
+                continue
+            parent_id = comment.get("replyToCommentId") or comment.get("replyTo")
+            stamp = float(comment.get("timestamp") or 0)
+            if stamp > 10_000_000_000:
+                stamp /= 1000
+            messages.append({
+                "platform_message_id": f"kuaishou-comment-{comment_id}",
+                "interaction_type": "comment_reply" if parent_id else "comment",
+                "sender_name": str(comment.get("authorName") or "未知用户"),
+                "sender_avatar_url": comment.get("headurl") or None,
+                "content": content,
+                "subject_title": title,
+                "platform_url": self.interaction_comment_url,
+                "occurred_at": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                "raw_payload": {"work_id": work_id, "parent_comment_id": str(parent_id or "") or None},
+            })
+        return messages
+
+    def _collect_recent_comments(self, page: Any, limit: int = 15) -> list[dict[str, Any]]:
+        photo_payloads: list[dict[str, Any]] = []
+        comment_template: tuple[str, dict[str, Any]] | None = None
+
+        def capture(response: Any) -> None:
+            nonlocal comment_template
+            try:
+                body = response.request.post_data_json
+                if "/creator/comment/photoList" in response.url:
+                    photo_payloads.append(response.json())
+                elif "/creator/comment/commentList" in response.url and isinstance(body, dict):
+                    comment_template = (response.url, body)
+            except Exception:
+                return
+
+        page.on("response", capture)
+        try:
+            page.goto(self.interaction_comment_url, wait_until="domcontentloaded", timeout=60_000)
+            page.wait_for_timeout(4_000)
+            chooser = page.get_by_text("选择视频", exact=True).last
+            if chooser.count():
+                chooser.click(timeout=10_000)
+                page.wait_for_timeout(3_000)
+        finally:
+            page.remove_listener("response", capture)
+        if not photo_payloads or not comment_template:
+            raise RuntimeError("快手评论页未返回作品选择列表或评论列表接口")
+        works = self._select_recent_comment_works((photo_payloads[-1].get("data") or {}).get("photoList") or [], limit)
+        comment_url, base_body = comment_template
+        messages: list[dict[str, Any]] = []
+        for work in works:
+            if int(work.get("commentCount") or 0) <= 0:
+                continue
+            body = dict(base_body)
+            body.update({"photoId": work.get("photoId"), "sortType": "", "selectedComment": False})
+            response = page.evaluate(
+                """async ({url, body}) => {
+                    const response = await fetch(url, {
+                        method: 'POST', credentials: 'same-origin',
+                        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+                    });
+                    if (!response.ok) throw new Error(`请求失败 (${response.status})`);
+                    return await response.json();
+                }""", {"url": comment_url, "body": body},
+            )
+            messages.extend(self._normalize_comment_payload(work, response))
+            page.wait_for_timeout(120)
+        return list({item["platform_message_id"]: item for item in messages}.values())
+
+    def collect_interactions(self, payload: dict[str, Any]) -> dict[str, Any]:
+        requested = set(payload.get("types") or ())
+        messages = self._collect_recent_comments(self._page(), limit=15) if requested.intersection({"comment", "comment_reply"}) else []
+        return {
+            "messages": messages, "read_only": True, "completeness": "complete",
+            "comment_scan_complete": True, "comment_work_limit": 15,
+            "private_message_scope": "unsupported",
+        }
 
     def _parse_visible_metrics(self, page: Any) -> dict[str, Any]:
         return parse_kuaishou_home_text(page.locator("body").inner_text(timeout=5_000))

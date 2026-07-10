@@ -15,6 +15,7 @@ const collectionSchedule = ref<CollectionSchedule | null>(null)
 const loading = ref(true)
 const keyword = ref('')
 const platform = ref<Platform | ''>('')
+const groupName = ref('')
 const accountScope = ref<'active' | 'archived'>('active')
 const message = ref('')
 const error = ref('')
@@ -36,9 +37,14 @@ const scheduleLabel = computed(() => {
 
 const scopeLabel = (scope?: string) => ({ last_7_days: '近7日', lifetime: '累计' })[scope || ''] || ''
 
+const groupOptions = computed(() => [...new Set(accounts.value.map(account => account.group_name).filter(Boolean))]
+  .sort((left, right) => left.localeCompare(right, 'zh-CN')))
+
 const filtered = computed(() => accounts.value.filter((account) => {
   const matchKeyword = !keyword.value || `${account.display_name}${account.handle}${account.owner_name}`.includes(keyword.value)
-  return matchKeyword && (!platform.value || account.platform === platform.value)
+  const matchPlatform = !platform.value || account.platform === platform.value
+  const matchGroup = !groupName.value || account.group_name === groupName.value
+  return matchKeyword && matchPlatform && matchGroup
 }))
 
 async function load() {
@@ -207,7 +213,10 @@ onUnmounted(() => {
   syncPollTimers.forEach(timer => clearTimeout(timer))
   syncPollTimers.clear()
 })
-watch(accountScope, load)
+watch(accountScope, () => {
+  groupName.value = ''
+  void load()
+})
 </script>
 
 <template>
@@ -221,6 +230,7 @@ watch(accountScope, load)
     <div class="toolbar account-toolbar">
       <div class="search-box"><Search :size="14" /><input v-model="keyword" class="input" placeholder="搜索账号、负责人" /></div>
       <select v-model="platform" class="select"><option value="">全部平台</option><option v-for="(meta, key) in platformMeta" :key="key" :value="key">{{ meta.name }}</option></select>
+      <select v-model="groupName" class="select account-group"><option value="">全部分组</option><option v-for="group in groupOptions" :key="group" :value="group">{{ group }}</option></select>
       <select v-model="accountScope" class="select account-scope"><option value="active">在用账号</option><option value="archived">已归档账号</option></select>
       <div class="toolbar-spacer" /><span class="tag">{{ scheduleLabel }}</span>
     </div>

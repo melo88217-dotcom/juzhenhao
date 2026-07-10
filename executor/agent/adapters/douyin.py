@@ -1,6 +1,10 @@
+from datetime import datetime, timezone
+from hashlib import sha256
+
 from .base import BasePlatformAdapter, PlatformSpec
 from .douyin_metrics import parse_douyin_home_text
 from .douyin_videos import parse_douyin_work_list
+from .douyin_comments import normalize_douyin_comments, select_recent_douyin_items
 
 
 class DouyinAdapter(BasePlatformAdapter):
@@ -20,6 +24,105 @@ class DouyinAdapter(BasePlatformAdapter):
         ),
         publish_entry_texts=("高清发布",),
     )
+
+    def _parse_visible_interactions(self, page, source: str) -> list[dict]:
+        if source != "direct_message":
+            return []
+        rows = page.locator("li.semi-list-item").evaluate_all(
+            """rows => rows.map(row => ({
+                unread: row.querySelector('.semi-badge-count')?.textContent?.trim() || '',
+                sender: row.querySelector('[class*="item-header-name-"]')?.textContent?.trim() || '',
+                time: row.querySelector('[class*="item-header-time-"]')?.textContent?.trim() || '',
+                content: row.querySelector('[class*="item-content-"]')?.textContent?.trim() || '',
+                avatar: row.querySelector('.semi-avatar img')?.getAttribute('src') || '',
+            }))"""
+        )
+        messages = []
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            if not row.get("unread") or not row.get("content"):
+                continue
+            sender = str(row.get("sender") or "未知用户")
+            content = str(row["content"])
+            time_label = str(row.get("time") or "")
+            message_id = sha256(f"douyin|{sender}|{content}|{time_label}".encode("utf-8")).hexdigest()
+            messages.append({
+                "platform_message_id": f"douyin-dom-{message_id}",
+                "interaction_type": "direct_message",
+                "sender_name": sender,
+                "sender_avatar_url": row.get("avatar") or None,
+                "content": content,
+                "subject_title": None,
+                "platform_url": page.url,
+                "occurred_at": now.isoformat(),
+                "raw_payload": {"time_label": time_label, "unread_count": row.get("unread"), "source": "visible_inbox"},
+            })
+        return messages
+
+    def _collect_recent_comments(self, page, work_limit: int = 30) -> list[dict]:
+        pages = page.evaluate(
+            """async ({ workLimit }) => {
+                const works = [];
+                let cursor = '';
+                let hasMore = true;
+                for (let pageNo = 0; pageNo < 4 && hasMore && works.length < workLimit; pageNo++) {
+                    const response = await fetch(
+                        `/aweme/v1/creator/item/list/?cursor=${encodeURIComponent(cursor)}&aid=2906`,
+                        { credentials: 'same-origin' },
+                    );
+                    if (!response.ok) throw new Error(`作品评论列表请求失败 (${response.status})`);
+                    const body = await response.json();
+                    works.push(...(body.item_info_list || []));
+                    hasMore = Boolean(body.has_more);
+                    cursor = String(body.cursor || '');
+                }
+                const result = [];
+                for (const work of works.slice(0, workLimit)) {
+                    if (Number(work.comment_count || 0) <= 0) continue;
+                    let commentCursor = 0;
+                    let commentHasMore = true;
+                    let comments = [];
+                    for (let pageNo = 0; pageNo < 10 && commentHasMore; pageNo++) {
+                        const params = new URLSearchParams({
+                            cursor: String(commentCursor), count: '20', item_id: String(work.item_id),
+                            sort: 'TIME', aid: '2906',
+                        });
+                        const response = await fetch(
+                            `/aweme/v1/creator/comment/list/?${params}`,
+                            { credentials: 'same-origin' },
+                        );
+                        if (!response.ok) throw new Error(`作品评论请求失败 (${response.status})`);
+                        const body = await response.json();
+                        comments.push(...(body.comment_info_list || []));
+                        commentHasMore = Boolean(body.has_more);
+                        commentCursor = Number(body.cursor || 0);
+                        await new Promise(resolve => setTimeout(resolve, 120));
+                    }
+                    result.push({ work, payload: { comment_info_list: comments } });
+                }
+                return { works: works.slice(0, workLimit), pages: result };
+            }""",
+            {"workLimit": work_limit},
+        )
+        selected = select_recent_douyin_items(pages.get("works") or [], work_limit)
+        selected_ids = {str(item.get("item_id")) for item in selected}
+        messages = []
+        for item in pages.get("pages") or []:
+            if str(item.get("work", {}).get("item_id")) in selected_ids:
+                messages.extend(normalize_douyin_comments(item["work"], item["payload"]))
+        return messages
+
+    def collect_interactions(self, payload: dict) -> dict:
+        result = super().collect_interactions(payload)
+        requested = set(payload.get("types") or ())
+        if requested.intersection({"comment", "comment_reply"}):
+            comments = self._collect_recent_comments(self._page(), work_limit=30)
+            merged = {item["platform_message_id"]: item for item in result.get("messages", [])}
+            merged.update({item["platform_message_id"]: item for item in comments})
+            result["messages"] = list(merged.values())
+            result["comment_scan_complete"] = True
+            result["comment_work_limit"] = 30
+        return result
 
     def _open_published_works(self, page) -> None:
         page.goto(self.published_works_url, wait_until="domcontentloaded", timeout=60_000)

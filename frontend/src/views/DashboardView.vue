@@ -3,13 +3,17 @@ import type { EChartsOption } from 'echarts'
 import {
   ArrowUpRight,
   CalendarDays,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
   Heart,
+  Image as ImageIcon,
   MessageCircle,
   Play,
   RefreshCw,
+  Search,
   Send,
   TrendingUp,
   UsersRound,
@@ -23,13 +27,18 @@ import EChart from '../components/EChart.vue'
 import Panel from '../components/Panel.vue'
 import PlatformBadge from '../components/PlatformBadge.vue'
 import StatusBadge from '../components/StatusBadge.vue'
-import type { Dashboard, Platform, PublishTask } from '../types'
+import type { Account, Dashboard, Platform, PublishTask } from '../types'
 import { compactNumber, formatDate, platformMeta } from '../utils'
 
 const data = ref<Dashboard | null>(null)
 const loading = ref(true)
 const error = ref('')
 const days = ref(7)
+const accounts = ref<Account[]>([])
+const selectedAccountId = ref('')
+const accountSelectorOpen = ref(false)
+const accountSearch = ref('')
+const accountPlatform = ref<Platform | ''>('')
 const showExtendedTrend = ref(window.innerHeight >= 1000)
 const showCalendar = ref(false)
 const calendarLoading = ref(false)
@@ -38,14 +47,31 @@ const calendarTasks = ref<PublishTask[]>([])
 const calendarCursor = ref(new Date(new Date().getFullYear(), new Date().getMonth(), 1))
 const selectedCalendarDate = ref(toDateKey(new Date()))
 
-const statIcons = [UsersRound, TrendingUp, Play, Heart, MessageCircle, Video]
-const statTones = ['blue', 'green', 'cyan', 'red', 'amber', 'violet']
+const statIcons = [UsersRound, TrendingUp, Play, ImageIcon, Heart, MessageCircle, Video]
+const statTones = ['blue', 'green', 'cyan', 'teal', 'red', 'amber', 'violet']
+
+const selectedAccount = computed(() => accounts.value.find((account) => account.id === selectedAccountId.value) || null)
+const availablePlatforms = computed(() => Array.from(new Set(accounts.value.map((account) => account.platform))))
+const filteredAccounts = computed(() => {
+  const keyword = accountSearch.value.trim().toLowerCase()
+  return accounts.value.filter((account) => {
+    const matchesPlatform = !accountPlatform.value || account.platform === accountPlatform.value
+    const matchesKeyword = !keyword || account.display_name.toLowerCase().includes(keyword) || account.handle.toLowerCase().includes(keyword)
+    return matchesPlatform && matchesKeyword
+  })
+})
+
+async function loadAccounts() {
+  accounts.value = await apiFetch<Account[]>('/accounts')
+}
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    data.value = await apiFetch<Dashboard>(`/dashboard?days=${days.value}`)
+    let path = `/dashboard?days=${days.value}`
+    if (selectedAccountId.value) path += `&account_id=${encodeURIComponent(selectedAccountId.value)}`
+    data.value = await apiFetch<Dashboard>(path)
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '数据加载失败'
   } finally {
@@ -53,13 +79,41 @@ async function load() {
   }
 }
 
+async function selectAccount(accountId: string) {
+  selectedAccountId.value = accountId
+  accountSelectorOpen.value = false
+  accountSearch.value = ''
+  accountPlatform.value = ''
+  await load()
+}
+
+function scopedTask(task: PublishTask): PublishTask | null {
+  if (!selectedAccountId.value) return task
+  const jobs = task.jobs.filter((job) => job.account_id === selectedAccountId.value)
+  if (!jobs.length) return null
+  return { ...task, status: jobs[0].status, jobs }
+}
+
+const scopedRecentTasks = computed(() => (data.value?.recent_tasks || [])
+  .map(scopedTask)
+  .filter((task): task is PublishTask => task !== null))
+
+const calendarScopedTasks = computed(() => calendarTasks.value
+  .map(scopedTask)
+  .filter((task): task is PublishTask => task !== null))
+
+const visiblePlatforms = computed(() => {
+  const platforms = data.value?.platforms || []
+  return selectedAccount.value ? platforms.filter((item) => item.platform === selectedAccount.value?.platform) : platforms
+})
+
 const platformOption = computed<EChartsOption>(() => ({
   backgroundColor: 'transparent',
   grid: { left: 44, right: 14, top: 24, bottom: 29 },
   tooltip: { trigger: 'axis', backgroundColor: '#0c1d2e', borderColor: '#244861', textStyle: { color: '#dbe9f5', fontSize: 10 } },
   xAxis: {
     type: 'category',
-    data: data.value?.platforms.map((item) => platformMeta[item.platform].name) || [],
+    data: visiblePlatforms.value.map((item) => platformMeta[item.platform].name),
     axisLine: { lineStyle: { color: '#294158' } },
     axisTick: { show: false },
     axisLabel: { color: '#7e92a6', fontSize: 10 },
@@ -69,12 +123,23 @@ const platformOption = computed<EChartsOption>(() => ({
     splitLine: { lineStyle: { color: 'rgba(75,112,143,.18)' } },
     axisLabel: { color: '#597087', fontSize: 9, formatter: (value: number) => `${value / 10000}万` },
   },
-  series: [{
-    name: '累计播放',
-    type: 'bar',
-    barWidth: 22,
-    data: data.value?.platforms.map((item) => ({ value: item.plays || 0, itemStyle: { color: platformMeta[item.platform].color, borderRadius: [3, 3, 0, 0] } })) || [],
-  }],
+  legend: { top: 0, right: 8, itemWidth: 8, itemHeight: 8, textStyle: { color: '#7e92a6', fontSize: 9 } },
+  series: [
+    {
+      name: '视频播放',
+      type: 'bar',
+      stack: 'plays',
+      barWidth: 22,
+      data: visiblePlatforms.value.map((item) => ({ value: item.video_plays || 0, itemStyle: { color: platformMeta[item.platform].color } })),
+    },
+    {
+      name: '图文播放',
+      type: 'bar',
+      stack: 'plays',
+      barWidth: 22,
+      data: visiblePlatforms.value.map((item) => ({ value: item.image_plays || 0, itemStyle: { color: '#49c9e8', borderRadius: [3, 3, 0, 0] } })),
+    },
+  ],
 }))
 
 const totalCalendar = computed(() => data.value?.calendar.reduce((sum, item) => sum + item.count, 0) || 0)
@@ -105,7 +170,7 @@ const calendarDays = computed(() => {
     const date = new Date(gridStart)
     date.setDate(gridStart.getDate() + index)
     const key = toDateKey(date)
-    const tasks = calendarTasks.value.filter((task) => taskDateKey(task) === key)
+    const tasks = calendarScopedTasks.value.filter((task) => taskDateKey(task) === key)
     return {
       key,
       number: date.getDate(),
@@ -116,7 +181,7 @@ const calendarDays = computed(() => {
   })
 })
 
-const selectedDayTasks = computed(() => calendarTasks.value
+const selectedDayTasks = computed(() => calendarScopedTasks.value
   .filter((task) => taskDateKey(task) === selectedCalendarDate.value)
   .sort((left, right) => (left.scheduled_at || left.created_at).localeCompare(right.scheduled_at || right.created_at)))
 
@@ -154,6 +219,7 @@ function goToToday() {
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && showCalendar.value) closeCalendar()
+  else if (event.key === 'Escape') accountSelectorOpen.value = false
 }
 
 const trendOption = computed<EChartsOption>(() => ({
@@ -165,7 +231,11 @@ const trendOption = computed<EChartsOption>(() => ({
 }))
 
 function updateViewportMode() { showExtendedTrend.value = window.innerHeight >= 1000 }
-onMounted(() => { window.addEventListener('resize', updateViewportMode); window.addEventListener('keydown', handleKeydown); load() })
+onMounted(async () => {
+  window.addEventListener('resize', updateViewportMode)
+  window.addEventListener('keydown', handleKeydown)
+  await Promise.all([loadAccounts(), load()])
+})
 onBeforeUnmount(() => { window.removeEventListener('resize', updateViewportMode); window.removeEventListener('keydown', handleKeydown) })
 </script>
 
@@ -173,6 +243,35 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateViewportMode)
   <div v-if="loading" class="loading">正在汇总矩阵数据</div>
   <div v-else-if="error" class="error-banner">{{ error }} <button class="button ghost small" @click="load">重试</button></div>
   <div v-else-if="data" class="dashboard-page">
+    <section class="dashboard-scope">
+      <div class="scope-copy">
+        <span>当前查看</span>
+        <strong>{{ selectedAccount ? selectedAccount.display_name : `全部账号（${accounts.length}）` }}</strong>
+        <small v-if="selectedAccount"><PlatformBadge :platform="selectedAccount.platform" compact /> @{{ selectedAccount.handle }}</small>
+        <small v-else>汇总全部未归档账号的数据</small>
+      </div>
+      <div class="account-selector">
+        <button class="button account-scope-trigger" @click="accountSelectorOpen = !accountSelectorOpen">
+          <UsersRound :size="14" /> {{ selectedAccount ? selectedAccount.display_name : '选择账号' }} <ChevronDown :size="14" />
+        </button>
+        <button v-if="selectedAccount" class="button ghost small" @click="selectAccount('')">恢复全部账号</button>
+        <div v-if="accountSelectorOpen" class="account-scope-menu">
+          <div class="scope-search"><Search :size="14" /><input v-model="accountSearch" class="input" placeholder="搜索账号名称或账号ID" /></div>
+          <select v-model="accountPlatform" class="select">
+            <option value="">全部平台</option>
+            <option v-for="platform in availablePlatforms" :key="platform" :value="platform">{{ platformMeta[platform].name }}</option>
+          </select>
+          <div class="scope-options">
+            <button :class="{ selected: !selectedAccountId }" @click="selectAccount('')"><span class="scope-all-icon"><UsersRound :size="15" /></span><span><strong>全部账号</strong><small>{{ accounts.length }} 个账号汇总</small></span><Check v-if="!selectedAccountId" :size="14" /></button>
+            <button v-for="account in filteredAccounts" :key="account.id" :class="{ selected: selectedAccountId === account.id }" @click="selectAccount(account.id)">
+              <PlatformBadge :platform="account.platform" compact /><span><strong>{{ account.display_name }}</strong><small>@{{ account.handle }}</small></span><Check v-if="selectedAccountId === account.id" :size="14" />
+            </button>
+            <div v-if="!filteredAccounts.length" class="scope-empty">没有匹配的账号</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="stats-grid">
       <article v-for="(stat, index) in data.stats" :key="stat.key" class="stat-card">
         <span class="stat-icon" :class="statTones[index]"><component :is="statIcons[index]" :size="21" /></span>
@@ -181,7 +280,7 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateViewportMode)
     </section>
 
     <section class="dashboard-top">
-      <Panel title="平台数据对比" subtitle="五平台累计播放数据，平台口径分别保留">
+      <Panel title="平台数据对比" :subtitle="selectedAccount ? `${selectedAccount.display_name} · ${platformMeta[selectedAccount.platform].name}` : `按已采集单条作品汇总近${days}日视频/图文播放`">
         <template #actions>
           <div class="segmented"><button :class="{ active: days === 7 }" @click="days = 7; load()">近7日</button><button :class="{ active: days === 30 }" @click="days = 30; load()">近30日</button></div>
         </template>
@@ -211,7 +310,7 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateViewportMode)
         <div class="table-wrap dashboard-table">
           <table class="data-table">
             <thead><tr><th>任务</th><th>账号</th><th>状态</th><th>进度</th><th>时间</th></tr></thead>
-            <tbody><tr v-for="task in data.recent_tasks.slice(0, 5)" :key="task.id">
+            <tbody><tr v-for="task in scopedRecentTasks.slice(0, 5)" :key="task.id">
               <td><span class="table-title">{{ task.name }}</span><span class="table-subtitle">{{ task.jobs.length }} 个发布账号</span></td>
               <td><div class="platform-stack"><PlatformBadge v-for="job in task.jobs.slice(0, 3)" :key="job.id" :platform="job.platform as Platform" compact /></div></td>
               <td><StatusBadge :status="task.status" /></td>
@@ -302,12 +401,15 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateViewportMode)
 
 <style scoped>
 .dashboard-page { display: grid; gap: 10px; }
-.stats-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 9px; }
-.stat-card { min-width: 0; height: 92px; display: flex; align-items: center; gap: 11px; padding: 13px; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(145deg, rgba(17, 39, 61, .95), rgba(10, 27, 44, .95)); box-shadow: inset 0 1px 0 rgba(255,255,255,.018), 0 10px 24px rgba(0,0,0,.15); }
-.stat-icon { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; border-radius: 9px; color: #58a9ff; background: rgba(39, 131, 239, .14); }
-.stat-icon.green { color: #40e497; background: rgba(39,217,139,.13); }.stat-icon.cyan { color: #49c9e8; background: rgba(56,203,232,.13); }.stat-icon.red { color: #ff6e76; background: rgba(255,94,104,.13); }.stat-icon.amber { color: #f6b44c; background: rgba(245,170,47,.13); }.stat-icon.violet { color: #b28cff; background: rgba(141,101,255,.14); }
+.dashboard-scope { min-height: 54px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; background: linear-gradient(120deg, rgba(18, 46, 72, .92), rgba(9, 29, 47, .92)); }
+.scope-copy { min-width: 0; display: grid; grid-template-columns: auto auto; align-items: center; gap: 3px 8px; }.scope-copy > span { color: #6f879b; font-size: 9px; }.scope-copy > strong { color: #eff7fd; font-size: 12px; }.scope-copy > small { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; color: #6f879b; font-size: 8px; }.scope-copy :deep(.platform-badge i) { width: 17px; height: 17px; border-radius: 4px; font-size: 7px; }.scope-copy :deep(.platform-badge span) { display: none; }
+.account-selector { position: relative; display: flex; align-items: center; gap: 5px; }.account-scope-trigger { min-width: 150px; justify-content: space-between; }.account-scope-menu { position: absolute; z-index: 30; right: 0; top: 40px; width: 330px; display: grid; grid-template-columns: 1fr 110px; gap: 8px; padding: 10px; border: 1px solid #28506f; border-radius: 9px; background: #0b1c2d; box-shadow: 0 20px 48px rgba(0,0,0,.42); }.scope-search { position: relative; }.scope-search svg { position: absolute; z-index: 1; left: 10px; top: 11px; color: #60778c; }.scope-search .input { padding-left: 31px; }.scope-options { grid-column: 1 / -1; max-height: 280px; overflow: auto; display: grid; gap: 4px; padding-top: 3px; }.scope-options > button { min-width: 0; display: grid; grid-template-columns: 28px minmax(0, 1fr) 18px; align-items: center; gap: 8px; min-height: 43px; padding: 6px 8px; border: 1px solid transparent; border-radius: 7px; color: #8da1b4; text-align: left; background: transparent; cursor: pointer; }.scope-options > button:hover { color: #dce8f2; background: #102a40; }.scope-options > button.selected { color: #eaf4fc; border-color: #2d6c9b; background: rgba(37,131,239,.13); }.scope-options > button > span:nth-child(2) { min-width: 0; display: grid; gap: 3px; }.scope-options strong, .scope-options small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.scope-options strong { font-size: 10px; }.scope-options small { color: #61788c; font-size: 8px; }.scope-options :deep(.platform-badge i), .scope-all-icon { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; }.scope-options :deep(.platform-badge span) { display: none; }.scope-all-icon { color: #72b7f3; background: #143a59; }.scope-empty { padding: 18px; color: #657b8e; text-align: center; font-size: 9px; }
+.stats-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+.stat-card { min-width: 0; height: 88px; display: flex; align-items: center; gap: 9px; padding: 11px; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(145deg, rgba(17, 39, 61, .95), rgba(10, 27, 44, .95)); box-shadow: inset 0 1px 0 rgba(255,255,255,.018), 0 10px 24px rgba(0,0,0,.15); }
+.stat-icon { width: 36px; height: 36px; flex: 0 0 36px; display: grid; place-items: center; border-radius: 9px; color: #58a9ff; background: rgba(39, 131, 239, .14); }
+.stat-icon.green { color: #40e497; background: rgba(39,217,139,.13); }.stat-icon.cyan { color: #49c9e8; background: rgba(56,203,232,.13); }.stat-icon.teal { color: #48dfd5; background: rgba(72,223,213,.13); }.stat-icon.red { color: #ff6e76; background: rgba(255,94,104,.13); }.stat-icon.amber { color: #f6b44c; background: rgba(245,170,47,.13); }.stat-icon.violet { color: #b28cff; background: rgba(141,101,255,.14); }
 .stat-main { min-width: 0; display: grid; gap: 3px; }
-.stat-main > span { color: #8fa3b5; font-size: 9px; }
+.stat-main > span { color: #8fa3b5; font-size: 8.5px; white-space: nowrap; }
 .stat-main strong { overflow: hidden; color: #f3f8fd; font-size: clamp(16px, 1.3vw, 21px); line-height: 1.15; white-space: nowrap; text-overflow: ellipsis; }
 .stat-main small { color: #5c7387; font-size: 8px; white-space: nowrap; }
 .stat-main small.positive { color: var(--success); }
@@ -347,5 +449,6 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updateViewportMode)
 .calendar-dialog-loading { min-height: 432px; display: grid; place-items: center; color: var(--muted); font-size: 10px; }
 .selected-day-panel { min-height: 463px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: rgba(7, 22, 35, .62); }.selected-day-panel > header { min-height: 52px; display: flex; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--border); }.selected-day-panel > header div { display: grid; gap: 4px; }.selected-day-panel > header strong { font-size: 12px; }.selected-day-panel > header span { color: var(--muted); font-size: 9px; }
 .selected-task-list { max-height: 410px; overflow: auto; display: grid; align-content: start; gap: 7px; padding: 9px; }.selected-task-list article { display: grid; gap: 8px; padding: 9px; border: 1px solid rgba(38,72,98,.7); border-radius: 7px; background: rgba(12, 34, 53, .78); }.selected-task-list article > div { min-width: 0; display: grid; gap: 4px; }.selected-task-list strong { overflow: hidden; font-size: 10px; white-space: nowrap; text-overflow: ellipsis; }.selected-task-list small { color: #6d8397; font-size: 8px; }.selected-day-empty { min-height: 390px; display: grid; place-content: center; justify-items: center; gap: 8px; color: #5f768a; font-size: 9px; }
+@media (max-width: 1500px) { .stats-grid { grid-template-columns: repeat(4, 1fr); } }
 @media (max-width: 1280px) { .stats-grid { grid-template-columns: repeat(3, 1fr); }.dashboard-top, .dashboard-bottom { grid-template-columns: 1fr; } }
 </style>

@@ -1,9 +1,15 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import random
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from ..models import ACTIVE_PLATFORMS, AccountArchive, AccountMetricSnapshot, ExecutorCommand, JobStatus, PlatformAccount, PublishJob, PublishTask, Video, utc_now
+from ..models import ACTIVE_PLATFORMS, AccountArchive, AccountMetricSnapshot, ExecutorCommand, InteractionPollingState, JobStatus, Platform, PlatformAccount, PublishJob, PublishTask, Video, utc_now
+
+
+INTERACTION_INTERVAL_MINUTES = 30
+INTERACTION_JITTER_MINUTES = 8
+INTERACTION_PLATFORMS = (Platform.douyin, Platform.wechat_channels, Platform.kuaishou)
 
 
 def build_publish_payload(task: PublishTask, account: PlatformAccount) -> dict:
@@ -165,6 +171,60 @@ def enqueue_daily_account_sync(
     return queued
 
 
+def enqueue_due_interaction_checks(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    random_seconds=None,
+) -> int:
+    """Queue one low-frequency inbox check per eligible account."""
+    current = now or utc_now()
+    jitter = random_seconds or (lambda: random.randint(0, INTERACTION_JITTER_MINUTES * 60))
+    archived_ids = select(AccountArchive.account_id)
+    queued = 0
+    accounts = db.scalars(select(PlatformAccount).where(
+        ~PlatformAccount.id.in_(archived_ids),
+        PlatformAccount.platform.in_(INTERACTION_PLATFORMS),
+        PlatformAccount.executor_id.is_not(None),
+        PlatformAccount.login_valid.is_(True),
+    ))
+    for account in accounts:
+        state = db.get(InteractionPollingState, account.id)
+        if not state:
+            db.add(InteractionPollingState(
+                account_id=account.id,
+                next_check_at=current + timedelta(seconds=jitter()),
+            ))
+            continue
+        if state.next_check_at > current:
+            continue
+        active = db.scalar(select(ExecutorCommand.id).where(
+            ExecutorCommand.account_id == account.id,
+            ExecutorCommand.kind == "collect_interactions",
+            ExecutorCommand.status.in_(("queued", "running")),
+        ))
+        if active:
+            continue
+        db.add(ExecutorCommand(
+            executor_id=account.executor_id,
+            account_id=account.id,
+            kind="collect_interactions",
+            payload={
+                "platform": account.platform.value,
+                "account_id": account.id,
+                "types": ["direct_message", "comment", "comment_reply"],
+                "requested_at": current.isoformat(),
+            },
+        ))
+        state.next_check_at = current + timedelta(
+            minutes=INTERACTION_INTERVAL_MINUTES,
+            seconds=jitter(),
+        )
+        queued += 1
+    db.flush()
+    return queued
+
+
 def run_scheduler_tick(
     db: Session,
     *,
@@ -184,4 +244,5 @@ def run_scheduler_tick(
             sync_hour=sync_hour,
             schedule_times=schedule_times,
         ) if collection_enabled else 0,
+        "interaction_checks": enqueue_due_interaction_checks(db, now=current),
     }

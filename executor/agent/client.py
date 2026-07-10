@@ -34,7 +34,7 @@ class ExecutorClient:
             json={
                 "hostname": hostname,
                 "version": "0.1.0",
-                "capabilities": ["open_login", "prepare_publish", "collect_account", "persistent_chrome_profiles"],
+                "capabilities": ["open_login", "prepare_publish", "collect_account", "collect_interactions", "persistent_chrome_profiles"],
             },
         )
         response.raise_for_status()

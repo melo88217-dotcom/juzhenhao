@@ -19,7 +19,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { apiFetch, getStoredUser, logout } from '../api'
-import type { CollectionSchedule, ExecutorCommand, RuntimeStatus } from '../types'
+import type { CollectionSchedule, ExecutorCommand, InteractionSummary, RuntimeStatus } from '../types'
 
 const route = useRoute()
 const userOpen = ref(false)
@@ -27,11 +27,13 @@ const user = getStoredUser()
 const runtime = ref<RuntimeStatus | null>(null)
 const schedule = ref<CollectionSchedule | null>(null)
 const commands = ref<ExecutorCommand[]>([])
+const interactionSummary = ref<InteractionSummary>({ unread: 0, total: 0 })
 let statusTimer: number | undefined
 
 const navigation = [
   { path: '/', label: '仪表盘', icon: Gauge },
   { path: '/accounts', label: '账号管理', icon: UsersRound },
+  { path: '/interactions', label: '消息中心', icon: Bell },
   { path: '/assets', label: '素材管理', icon: FileVideo },
   { path: '/publish', label: '矩阵发布', icon: Send },
   { path: '/tasks', label: '任务管理', icon: BookOpenCheck },
@@ -48,10 +50,11 @@ const dataModeText = computed(() => runtime.value?.data_mode === 'demo' ? '演�
 const scheduleText = computed(() => !schedule.value?.enabled ? '自动同步已关闭' : `每日同步：${schedule.value.times.join('、')}`)
 async function loadStatus() {
   try {
-    ;[runtime.value, schedule.value, commands.value] = await Promise.all([
+    ;[runtime.value, schedule.value, commands.value, interactionSummary.value] = await Promise.all([
       apiFetch<RuntimeStatus>('/settings/runtime'),
       apiFetch<CollectionSchedule>('/settings/collection-schedule'),
       apiFetch<ExecutorCommand[]>('/executors/commands?limit=500'),
+      apiFetch<InteractionSummary>('/interactions/summary'),
     ])
   } catch { /* 页面自身会显示业务错误，状态栏保持上次结果 */ }
 }
@@ -95,10 +98,10 @@ onUnmounted(() => { if (statusTimer) window.clearInterval(statusTimer) })
         </div>
         <div class="topbar-actions">
           <span v-if="runtime" class="data-mode" :class="runtime.data_mode">{{ dataModeText }}</span>
-          <button class="icon-button notification" aria-label="通知">
+          <RouterLink to="/interactions" class="icon-button notification" aria-label="消息中心">
             <Bell :size="18" />
-            <span>3</span>
-          </button>
+            <span v-if="interactionSummary.unread">{{ interactionSummary.unread > 99 ? '99+' : interactionSummary.unread }}</span>
+          </RouterLink>
           <div class="user-menu">
             <button class="user-trigger" @click="userOpen = !userOpen">
               <span class="user-avatar">{{ user?.display_name?.slice(0, 1) || '致' }}</span>

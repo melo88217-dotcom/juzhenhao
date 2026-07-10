@@ -1,4 +1,6 @@
 from agent.adapters import ADAPTERS
+from agent.adapters.interactions import extract_interactions
+from agent.adapters.douyin_comments import normalize_douyin_comments, select_recent_douyin_items
 from agent.adapters.platforms import PlatformAdapter, parse_metric_number
 from agent.adapters.base import extract_metrics_from_json, extract_videos_from_json
 from agent.adapters.douyin_metrics import parse_douyin_home_text
@@ -980,6 +982,151 @@ def test_each_platform_has_an_independent_versioned_adapter() -> None:
         assert hasattr(adapter_type, "check_login")
         assert hasattr(adapter_type, "collect_videos")
         assert hasattr(adapter_type, "preflight_publish")
+        assert hasattr(adapter_type, "collect_interactions")
+
+
+def test_interaction_parser_keeps_only_supported_message_types() -> None:
+    payload = {"data": [{
+        "comment_id": "comment-1",
+        "nickname": "咨询客户",
+        "content": "请问什么时候营业？",
+        "create_time": 1782314670,
+    }, {
+        "reply_id": "reply-1",
+        "parent_comment_id": "comment-1",
+        "user_name": "回访客户",
+        "reply_text": "收到，谢谢",
+        "created_at": "2026-07-07T08:00:00Z",
+    }]}
+
+    result = extract_interactions(payload, "comment")
+
+    assert [item["interaction_type"] for item in result] == ["comment", "comment_reply"]
+    assert [item["platform_message_id"] for item in result] == ["comment-1", "reply-1"]
+
+
+def test_douyin_comment_scan_limits_work_to_latest_30_items() -> None:
+    items = [{"item_id": f"secure-{index}", "item_id_plain": f"plain-{index}", "title": f"作品{index}", "comment_count": index} for index in range(40)]
+
+    selected = select_recent_douyin_items(items, limit=30)
+
+    assert len(selected) == 30
+    assert selected[0]["item_id_plain"] == "plain-0"
+    assert selected[-1]["item_id_plain"] == "plain-29"
+
+
+def test_douyin_comments_use_comment_id_and_include_work_context() -> None:
+    work = {"item_id_plain": "video-1", "title": "玄关改造"}
+    payload = {"comment_info_list": [{
+        "comment_id": "comment-1",
+        "create_time": "1773903072",
+        "text": "这个方案多少钱？",
+        "reply_count": "0",
+        "user_info": {"screen_name": "咨询客户", "avatar_url": "https://example.com/avatar.jpg"},
+    }]}
+
+    messages = normalize_douyin_comments(work, payload)
+
+    assert messages == [{
+        "platform_message_id": "douyin-comment-comment-1",
+        "interaction_type": "comment",
+        "sender_name": "咨询客户",
+        "sender_avatar_url": "https://example.com/avatar.jpg",
+        "content": "这个方案多少钱？",
+        "subject_title": "玄关改造",
+        "platform_url": "https://www.douyin.com/video/video-1",
+        "occurred_at": "2026-03-19T06:51:12+00:00",
+        "raw_payload": {"work_id": "video-1", "reply_count": 0},
+    }]
+
+
+def test_wechat_channels_comments_keep_30_video_and_30_image_posts() -> None:
+    adapter = ADAPTERS["wechat_channels"]("wechat_channels", object())  # type: ignore[arg-type]
+    video_posts = [{"objectId": f"video-{index}", "createTime": 200 - index} for index in range(35)]
+    image_posts = [{"objectId": f"image-{index}", "createTime": 100 - index} for index in range(34)]
+
+    selected = adapter._select_recent_comment_posts(video_posts, image_posts)  # type: ignore[attr-defined]
+
+    assert [item["objectId"] for item in selected["video"]] == [f"video-{index}" for index in range(30)]
+    assert [item["objectId"] for item in selected["image"]] == [f"image-{index}" for index in range(30)]
+
+
+def test_wechat_channels_comment_normalizer_uses_comment_id_and_post_context() -> None:
+    adapter = ADAPTERS["wechat_channels"]("wechat_channels", object())  # type: ignore[arg-type]
+    post = {"objectId": "wx-post-1", "desc": {"description": "客厅改造"}}
+    payload = {"data": {"comment": [{
+        "commentId": "wx-comment-1",
+        "content": "这个方案多少钱？",
+        "createTime": 1773903072,
+        "nickname": "咨询客户",
+        "headImgUrl": "https://example.com/avatar.jpg",
+        "replyCommentId": "",
+    }]}}
+
+    messages = adapter._normalize_comment_payload(post, payload)  # type: ignore[attr-defined]
+
+    assert messages[0]["platform_message_id"] == "wechat-channels-comment-wx-comment-1"
+    assert messages[0]["interaction_type"] == "comment"
+    assert messages[0]["sender_name"] == "咨询客户"
+    assert messages[0]["content"] == "这个方案多少钱？"
+    assert messages[0]["subject_title"] == "客厅改造"
+    assert messages[0]["raw_payload"]["work_id"] == "wx-post-1"
+
+
+def test_wechat_channels_comment_normalizer_supports_live_creator_field_names() -> None:
+    adapter = ADAPTERS["wechat_channels"]("wechat_channels", object())  # type: ignore[arg-type]
+    payload = {"data": {"comment": [{
+        "commentId": "live-1", "commentNickname": "melo", "commentContent": "测试2",
+        "commentHeadurl": "https://example.com/melo.jpg", "commentCreatetime": "1783500649",
+    }]}}
+
+    message = adapter._normalize_comment_payload({"objectId": "post-1"}, payload)[0]  # type: ignore[attr-defined]
+
+    assert message["sender_name"] == "melo"
+    assert message["sender_avatar_url"] == "https://example.com/melo.jpg"
+    assert message["occurred_at"] == "2026-07-08T08:50:49+00:00"
+
+
+def test_wechat_channels_greeting_normalizer_joins_session_names() -> None:
+    adapter = ADAPTERS["wechat_channels"]("wechat_channels", object())  # type: ignore[arg-type]
+    history = {"data": {"msg": [{
+        "msgId": "wx-msg-1", "sessionId": "session-1", "content": "测试1", "createTime": 1773903072,
+    }]}}
+    sessions = {"data": {"sessionInfo": [{
+        "sessionId": "session-1", "nickname": "melo", "headImgUrl": "https://example.com/melo.jpg",
+    }]}}
+
+    messages = adapter._normalize_greeting_messages(history, sessions)  # type: ignore[attr-defined]
+
+    assert messages[0]["platform_message_id"] == "wechat-channels-message-wx-msg-1"
+    assert messages[0]["interaction_type"] == "direct_message"
+    assert messages[0]["sender_name"] == "melo"
+    assert messages[0]["content"] == "测试1"
+
+
+def test_kuaishou_comments_scan_only_latest_15_selected_works() -> None:
+    adapter = ADAPTERS["kuaishou"]("kuaishou", object())  # type: ignore[arg-type]
+    works = [{"photoId": f"ks-{index}", "uploadTime": 200 - index} for index in range(21)]
+
+    selected = adapter._select_recent_comment_works(works)  # type: ignore[attr-defined]
+
+    assert [item["photoId"] for item in selected] == [f"ks-{index}" for index in range(15)]
+
+
+def test_kuaishou_comment_normalizer_marks_replies() -> None:
+    adapter = ADAPTERS["kuaishou"]("kuaishou", object())  # type: ignore[arg-type]
+    work = {"photoId": "ks-1", "title": "新房完工"}
+    payload = {"data": {"list": [{
+        "commentId": 1127438714429, "authorName": "皮针李", "content": "好喜欢这种设计风格",
+        "timestamp": 1777695402918, "headurl": "https://example.com/avatar.jpg", "replyToCommentId": 99,
+    }]}}
+
+    messages = adapter._normalize_comment_payload(work, payload)  # type: ignore[attr-defined]
+
+    assert messages[0]["platform_message_id"] == "kuaishou-comment-1127438714429"
+    assert messages[0]["interaction_type"] == "comment_reply"
+    assert messages[0]["subject_title"] == "新房完工"
+    assert messages[0]["raw_payload"]["work_id"] == "ks-1"
 
 
 def test_publish_preflight_stops_when_video_is_not_accessible(tmp_path) -> None:

@@ -18,6 +18,6 @@ def dashboard(
     db: Annotated[Session, Depends(get_db)],
     _: Annotated[User, Depends(get_current_user)],
     days: int = Query(default=7, ge=7, le=30),
+    account_id: str | None = Query(default=None),
 ) -> DashboardOut:
-    return build_dashboard(db, days)
-
+    return build_dashboard(db, days, account_id)

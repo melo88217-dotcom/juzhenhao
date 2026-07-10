@@ -21,3 +21,13 @@ test('抖音账号提供已发布作品全量核对入口', async () => {
   assert.match(source, /> 全量核对</)
   assert.match(source, /account\.platform === 'douyin'/)
 })
+
+test('账号管理支持按账号分组筛选', async () => {
+  const source = await readFile(viewPath, 'utf8')
+
+  assert.match(source, /const groupName = ref\(''\)/)
+  assert.match(source, /const groupOptions = computed/)
+  assert.match(source, /account\.group_name === groupName\.value/)
+  assert.match(source, /v-model="groupName"/)
+  assert.match(source, />全部分组</)
+})

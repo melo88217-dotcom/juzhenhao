@@ -18,6 +18,11 @@ from ..models import (
     ExecutorNode,
     ExecutorPairingCode,
     HealthStatus,
+    InteractionMessage,
+    InteractionBaseline,
+    InteractionPollingState,
+    InteractionSeenItem,
+    InteractionType,
     JobStatus,
     PlatformAccount,
     PublishJob,
@@ -620,6 +625,60 @@ def report_command(
                 setattr(video_snapshot, field, video_payload.get(field))
             video_snapshot.raw_payload = video_payload
             video_snapshot.collected_at = utc_now()
+
+    if command.kind == "collect_interactions" and command.account_id:
+        state = db.get(InteractionPollingState, command.account_id)
+        if state:
+            state.last_checked_at = utc_now()
+        if payload.status in {"completed", "partial"}:
+            comment_scan_complete = bool(payload.result.get("comment_scan_complete"))
+            comment_baseline = db.get(InteractionBaseline, (command.account_id, "comments"))
+            for message in payload.result.get("messages", []):
+                platform_message_id = str(message.get("platform_message_id") or "").strip()
+                kind = str(message.get("interaction_type") or "")
+                if not platform_message_id or kind not in {item.value for item in InteractionType}:
+                    continue
+                is_comment = kind in {InteractionType.comment.value, InteractionType.comment_reply.value}
+                if is_comment:
+                    exists = db.scalar(select(InteractionSeenItem.id).where(
+                        InteractionSeenItem.account_id == command.account_id,
+                        InteractionSeenItem.platform_message_id == platform_message_id,
+                    ))
+                    if not exists:
+                        db.add(InteractionSeenItem(
+                            account_id=command.account_id,
+                            platform_message_id=platform_message_id,
+                        ))
+                else:
+                    exists = db.scalar(select(InteractionMessage.id).where(
+                        InteractionMessage.account_id == command.account_id,
+                        InteractionMessage.platform_message_id == platform_message_id,
+                    ))
+                if exists:
+                    continue
+                if is_comment and comment_scan_complete and comment_baseline is None:
+                    continue
+                occurred_at = utc_now()
+                try:
+                    occurred_at = datetime.fromisoformat(str(message.get("occurred_at") or "").replace("Z", "+00:00"))
+                    if occurred_at.tzinfo:
+                        occurred_at = occurred_at.astimezone(timezone.utc).replace(tzinfo=None)
+                except ValueError:
+                    pass
+                db.add(InteractionMessage(
+                    account_id=command.account_id,
+                    platform_message_id=platform_message_id,
+                    interaction_type=InteractionType(kind),
+                    sender_name=str(message.get("sender_name") or "未知用户")[:160],
+                    sender_avatar_url=message.get("sender_avatar_url"),
+                    content=str(message.get("content") or "")[:5000],
+                    subject_title=(str(message.get("subject_title"))[:300] if message.get("subject_title") else None),
+                    platform_url=message.get("platform_url"),
+                    occurred_at=occurred_at,
+                    raw_payload=message.get("raw_payload") or {},
+                ))
+            if comment_scan_complete and comment_baseline is None:
+                db.add(InteractionBaseline(account_id=command.account_id, baseline_kind="comments"))
 
     if command.publish_job_id:
         job = db.get(PublishJob, command.publish_job_id)
