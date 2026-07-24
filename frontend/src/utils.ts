@@ -26,7 +26,10 @@ export function compactNumber(value: number | null | undefined): string {
 
 export function formatDate(value: string | null | undefined, withTime = true): string {
   if (!value) return '—'
-  const date = new Date(value)
+  // API stores legacy timestamps as UTC-naive datetimes. Treat only values
+  // without an explicit offset as UTC; never add an offset twice.
+  const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`
+  const date = new Date(normalized)
   return new Intl.DateTimeFormat('zh-CN', withTime
     ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
     : { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)

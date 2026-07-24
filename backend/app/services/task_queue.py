@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..models import ACTIVE_PLATFORMS, AccountArchive, AccountMetricSnapshot, ExecutorCommand, InteractionPollingState, JobStatus, Platform, PlatformAccount, PublishJob, PublishTask, Video, utc_now
 
 
-INTERACTION_INTERVAL_MINUTES = 30
+INTERACTION_INTERVAL_MINUTES = 180
 INTERACTION_JITTER_MINUTES = 8
 INTERACTION_PLATFORMS = (Platform.douyin, Platform.wechat_channels, Platform.kuaishou)
 

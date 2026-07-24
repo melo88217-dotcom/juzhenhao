@@ -45,6 +45,7 @@ from ..schemas import (
     PairingCodeOut,
 )
 from ..services.executor_status import is_executor_online
+from ..services.matrix_assets import persist_login_observation
 from .tasks import get_task_or_404, recompute_task_status
 
 
@@ -505,6 +506,19 @@ def report_command(
     command.error_message = payload.error_message
     command.requires_human_reason = payload.requires_human_reason
     command.completed_at = utc_now() if payload.status in {"completed", "partial", "failed", "cancelled"} else None
+
+    if command.account_id and payload.status in {"completed", "partial"}:
+        account_for_identity = db.get(PlatformAccount, command.account_id)
+        if account_for_identity and (
+            command.kind == "inspect_login_identity"
+            or (command.kind == "collect_account" and isinstance(payload.result.get("identity"), dict))
+        ):
+            persist_login_observation(
+                db,
+                account=account_for_identity,
+                command_id=command.id,
+                result=payload.result,
+            )
 
     if command.kind == "collect_account" and command.account_id:
         account = db.get(PlatformAccount, command.account_id)

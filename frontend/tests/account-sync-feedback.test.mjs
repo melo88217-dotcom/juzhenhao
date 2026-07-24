@@ -31,3 +31,13 @@ test('账号管理支持按账号分组筛选', async () => {
   assert.match(source, /v-model="groupName"/)
   assert.match(source, />全部分组</)
 })
+
+test('添加和修改账号弹窗不会因拖选文字到遮罩层而关闭', async () => {
+  const source = await readFile(viewPath, 'utf8')
+  const accountFormBackdrop = source.match(/<div v-if="showCreate \|\| editingAccount"[^>]*>/)?.[0] ?? ''
+
+  assert.match(accountFormBackdrop, /class="modal-backdrop"/)
+  assert.doesNotMatch(accountFormBackdrop, /@click\.self="closeForm"/)
+  assert.match(source, /aria-label="关闭" @click="closeForm"/)
+  assert.match(source, />取消<\/button>/)
+})

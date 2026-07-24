@@ -1,0 +1,1 @@
+Use case: productivity-visual. Asset type: 16:9 Chinese product slide. Exact title: “系统设置：用权限、计划与审计守住运营秩序”. Three equal white cards with icons and labels exactly “采集计划”, “角色权限”, “审计日志”. Cards show clock, user role tree, and audit list motifs. Clean Chinese Notion SaaS slide, #F7F7F5, black type, blue #2383E2 accents. No logo, watermark, page number, extra readable text.

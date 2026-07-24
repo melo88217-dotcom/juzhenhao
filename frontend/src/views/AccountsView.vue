@@ -254,7 +254,7 @@ watch(accountScope, () => {
     </div>
   </Panel>
 
-  <div v-if="showCreate || editingAccount" class="modal-backdrop" @click.self="closeForm">
+  <div v-if="showCreate || editingAccount" class="modal-backdrop">
     <section class="modal" role="dialog" aria-modal="true" :aria-labelledby="editingAccount ? 'edit-account-title' : 'create-account-title'">
       <header class="modal-header"><h2 :id="editingAccount ? 'edit-account-title' : 'create-account-title'">{{ editingAccount ? '修改矩阵账号' : '添加矩阵账号' }}</h2><button class="icon-button" aria-label="关闭" @click="closeForm"><X :size="18" /></button></header>
       <div class="modal-body form-grid">

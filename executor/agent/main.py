@@ -86,6 +86,15 @@ class ExecutorAgent:
                         if result.get("completeness") == "partial" else None
                     ),
                 )
+            elif command["kind"] == "inspect_login_identity":
+                result = adapter.inspect_login_identity(command["payload"])
+                partial = result.get("completeness") != "complete"
+                self.client.report(
+                    command["id"],
+                    status="partial" if partial else "completed",
+                    result=result,
+                    requires_human_reason=result.get("missing_reason") if partial else None,
+                )
             elif command["kind"] == "collect_video":
                 result = adapter.collect_video(command["payload"])
                 self.client.report(command["id"], status="completed", result=result)
@@ -130,7 +139,7 @@ class ExecutorAgent:
                 result=result,
                 requires_human_reason="已使用普通 Chrome 打开发布页面，请人工上传、填写并完成最终发布",
             )
-        elif command["kind"] in {"collect_account", "collect_video", "collect_interactions"}:
+        elif command["kind"] in {"collect_account", "collect_video", "collect_interactions", "inspect_login_identity"}:
             self.client.report(
                 command["id"],
                 status="failed",

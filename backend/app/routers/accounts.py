@@ -416,13 +416,38 @@ def confirm_login(
     account.consecutive_failures = 0
     if account.health_status == HealthStatus.offline:
         account.health_status = HealthStatus.warning
+    inspection = db.scalar(
+        select(ExecutorCommand).where(
+            ExecutorCommand.account_id == account.id,
+            ExecutorCommand.kind == "inspect_login_identity",
+            ExecutorCommand.status.in_(("queued", "running")),
+        )
+    )
+    if not inspection and account.executor_id:
+        executor = db.get(ExecutorNode, account.executor_id)
+        if is_executor_online(executor):
+            inspection = ExecutorCommand(
+                executor_id=account.executor_id,
+                account_id=account.id,
+                kind="inspect_login_identity",
+                payload={
+                    "platform": account.platform.value,
+                    "account_id": account.id,
+                    "requested_at": utc_now().isoformat(),
+                },
+            )
+            db.add(inspection)
+            db.flush()
     write_audit(
         db,
         user=user,
         action="account.login.confirm",
         resource_type="account",
         resource_id=account.id,
-        detail={"command_ids": [command.id for command in commands]},
+        detail={
+            "command_ids": [command.id for command in commands],
+            "inspection_command_id": inspection.id if inspection else None,
+        },
         request=request,
     )
     db.commit()

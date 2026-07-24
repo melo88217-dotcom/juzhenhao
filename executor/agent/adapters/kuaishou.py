@@ -9,6 +9,27 @@ from .kuaishou_videos import parse_kuaishou_work_list
 KUAISHOU_METRIC_LABELS = ("播放量", "点赞量", "净增粉丝量", "完播率", "评论量", "分享量")
 
 
+def parse_kuaishou_profile_followers(text: str) -> int | None:
+    """Read the cumulative follower count from the account menu in the top bar.
+
+    The homepage only exposes the *net new followers* card.  The actual
+    follower count is displayed after opening the avatar/account-name menu,
+    where Kuaishou renders it either as ``3 粉丝`` or ``粉丝 3`` depending on
+    the page variant.
+    """
+    normalized = re.sub(r"[\t\r\n\u00a0]+", " ", text)
+    number = r"([0-9][0-9,.]*(?:\.[0-9]+)?\s*[万亿]?)"
+    patterns = (
+        rf"{number}\s*粉丝(?:数|量)?(?=\s|$|[,，])",
+        rf"(?<!净增)粉丝(?:数|量)?\s*[:：]?\s*{number}(?=\s|$|[,，])",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, normalized)
+        if match and (value := parse_metric_number(match.group(1))) is not None:
+            return value
+    return None
+
+
 def _metric_value(text: str, label: str) -> int | None:
     match = re.search(re.escape(label), text)
     if not match:
@@ -56,7 +77,7 @@ class KuaishouAdapter(BasePlatformAdapter):
     published_works_url = "https://cp.kuaishou.com/article/manage/video?status=1&from="
     spec = PlatformSpec(
         name="快手", publish_url="https://cp.kuaishou.com/article/publish/video",
-        data_url="https://cp.kuaishou.com/profile", selector_version="kuaishou-2026.07-published-content-2",
+        data_url="https://cp.kuaishou.com/profile", selector_version="kuaishou-2026.07-profile-menu-followers-1",
         title_selectors=("input[placeholder*='标题']", "input[placeholder*='作品标题']"),
         description_selectors=("textarea[placeholder*='描述']", "[contenteditable='true']"),
     )
@@ -150,8 +171,56 @@ class KuaishouAdapter(BasePlatformAdapter):
             "private_message_scope": "unsupported",
         }
 
+    def _read_profile_followers(self, page: Any) -> int | None:
+        """Open the top-right account menu and read its lifetime follower total.
+
+        Kuaishou uses hashed CSS class names, so the selectors deliberately
+        cover the stable semantic class fragments used by its current desktop
+        header.  Each click is verified by the presence of the account-menu
+        action before reading any data.
+        """
+        try:
+            account_menu = page.get_by_text("账号认证", exact=True).last
+            if account_menu.count() and account_menu.is_visible(timeout=500):
+                return parse_kuaishou_profile_followers(page.locator("body").inner_text(timeout=3_000))
+        except Exception:
+            pass
+
+        selectors = (
+            "[class*='user-info']", "[class*='userInfo']",
+            "[class*='user-avatar']", "[class*='userAvatar']",
+            "[class*='account-info']", "[class*='accountInfo']",
+            "header [class*='avatar']", "[class*='header'] [class*='avatar']",
+        )
+        clicked: set[str] = set()
+        for selector in selectors:
+            if selector in clicked:
+                continue
+            clicked.add(selector)
+            try:
+                trigger = page.locator(selector).last
+                if not trigger.count() or not trigger.is_visible(timeout=1_000):
+                    continue
+                trigger.click(timeout=3_000)
+                page.wait_for_timeout(500)
+                account_menu = page.get_by_text("账号认证", exact=True).last
+                if account_menu.count() and account_menu.is_visible(timeout=1_000):
+                    return parse_kuaishou_profile_followers(page.locator("body").inner_text(timeout=3_000))
+            except Exception:
+                continue
+        return None
+
     def _parse_visible_metrics(self, page: Any) -> dict[str, Any]:
-        return parse_kuaishou_home_text(page.locator("body").inner_text(timeout=5_000))
+        visible = parse_kuaishou_home_text(page.locator("body").inner_text(timeout=5_000))
+        followers = self._read_profile_followers(page)
+        if followers is None:
+            return visible
+        visible["metrics"]["followers"] = followers
+        visible["metric_scopes"]["followers"] = "lifetime"
+        visible["missing_metrics"] = [key for key in visible["missing_metrics"] if key != "followers"]
+        visible["completeness"] = "complete" if not visible["missing_metrics"] else "partial"
+        visible["extra_metrics"]["followers_source"] = "profile_menu"
+        return visible
 
     def _fetch_published_works(
         self,

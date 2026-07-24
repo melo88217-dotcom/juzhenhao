@@ -1,0 +1,1 @@
+Use case: ui-mockup. Asset type: 16:9 Chinese product slide. Exact title: “消息中心：把评论与私信集中到同一个待办”. Split screen with inbox interface, filter bar, unread dots, and three interaction cards labelled exactly “新私信”, “新评论”, “评论回复”. Notion-style SaaS cards, white/gray, blue accent, minimal line icons. No logos, watermark, page number, or other readable text.

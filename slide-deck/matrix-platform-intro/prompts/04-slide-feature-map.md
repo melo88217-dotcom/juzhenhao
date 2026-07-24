@@ -1,0 +1,1 @@
+Use case: productivity-visual. Asset type: 16:9 presentation slide. Exact title: “九大功能，覆盖运营全链路”. A clean 3 by 3 grid of SaaS feature cards, labels exactly: “仪表盘”, “账号管理”, “消息中心”, “素材管理”, “矩阵发布”, “任务管理”, “数据中心”, “执行终端”, “系统设置”. Notion SaaS style, #F7F7F5, white cards, #2383E2 blue icons, black text, thin gray borders. No logos, watermark, page number, no extra readable text.

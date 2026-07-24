@@ -1,5 +1,8 @@
 import os
+import inspect as pyinspect
+import base64
 import tempfile
+from io import BytesIO
 from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -9,17 +12,20 @@ _TEST_DB_PATH = Path(_TEST_DIR.name) / "test-api.db"
 os.environ["APP_ENV"] = "development"
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
 os.environ["JWT_SECRET"] = "test-secret-that-is-long-enough-for-tests"
+os.environ["MATRIX_ASSET_ENCRYPTION_KEY"] = base64.urlsafe_b64encode(b"0123456789abcdef0123456789abcdef").decode()
 os.environ["BOOTSTRAP_ADMIN_PASSWORD"] = "test-admin-password"
 os.environ["SEED_DEMO_DATA"] = "true"
 os.environ["SCHEDULER_ENABLED"] = "false"
 
 from fastapi.testclient import TestClient  # noqa: E402
+from openpyxl import Workbook, load_workbook  # noqa: E402
 from sqlalchemy import create_engine, inspect, select, text  # noqa: E402
 
 from app import database  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Asset, ExecutorCommand, ExecutorNode, JobStatus, PlatformAccount, PublishJob, PublishTask, Video, utc_now  # noqa: E402
+from app import main as main_module  # noqa: E402
+from app.models import Asset, AuditLog, ExecutorCommand, ExecutorNode, IdentityAsset, JobStatus, MobileDevice, PhoneAsset, PlatformAccount, PublishJob, PublishTask, TalentAccountBinding, TalentProfile, Video, utc_now  # noqa: E402
 from app.services import task_queue  # noqa: E402
 
 
@@ -30,6 +36,11 @@ def auth_headers(client: TestClient) -> dict[str, str]:
     )
     assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def test_scheduler_runs_blocking_database_work_outside_event_loop() -> None:
+    source = pyinspect.getsource(main_module.scheduler_worker)
+    assert "asyncio.to_thread" in source
 
 
 def test_dashboard_and_drilldown() -> None:
@@ -1689,3 +1700,241 @@ def test_delete_publish_task_cleans_jobs_and_executor_commands() -> None:
         assert db.get(PublishTask, task["id"]) is None
         assert db.get(PublishJob, job_id) is None
         assert db.scalar(select(ExecutorCommand.id).where(ExecutorCommand.publish_job_id == job_id)) is None
+
+
+def test_matrix_assets_encrypt_sensitive_fields_and_build_overview() -> None:
+    suffix = uuid4().hex[:8]
+    phone_number = f"139{suffix[:4]}6201"
+    document_number = f"22010219900101{suffix[:4]}"
+    serial_number = f"SERIAL-{suffix}"
+    imei = f"860001{suffix[:8]}"
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        talent = client.post(
+            "/api/matrix-assets/talents",
+            headers=headers,
+            json={"code": f"IP-{suffix}", "name": f"测试达人{suffix}", "aliases": [f"别名{suffix}"], "owner_name": "测试负责人"},
+        )
+        assert talent.status_code == 201, talent.text
+        phone = client.post(
+            "/api/matrix-assets/phones",
+            headers=headers,
+            json={"label": "测试主号", "number": phone_number, "carrier": "中国移动", "status": "active"},
+        )
+        assert phone.status_code == 201, phone.text
+        identity = client.post(
+            "/api/matrix-assets/identities",
+            headers=headers,
+            json={"label": "测试实名", "subject_type": "personal", "name": "测试姓名", "document_type": "prc_id", "document_number": document_number},
+        )
+        assert identity.status_code == 201, identity.text
+        device = client.post(
+            "/api/matrix-assets/devices",
+            headers=headers,
+            json={"asset_code": f"MOB-{suffix}", "brand": "Apple", "model": "iPhone 15 Pro", "serial_number": serial_number, "imei": imei},
+        )
+        assert device.status_code == 201, device.text
+
+        account = client.get("/api/accounts", headers=headers).json()[0]
+        assert client.post(f"/api/matrix-assets/accounts/{account['id']}/talent/{talent.json()['id']}", headers=headers).status_code == 204
+        assert client.post(f"/api/matrix-assets/accounts/{account['id']}/phone", headers=headers, json={"asset_id": phone.json()["id"]}).status_code == 204
+        assert client.post(f"/api/matrix-assets/accounts/{account['id']}/identity", headers=headers, json={"asset_id": identity.json()["id"]}).status_code == 204
+        assert client.post(f"/api/matrix-assets/accounts/{account['id']}/devices", headers=headers, json={"asset_id": device.json()["id"]}).status_code == 204
+
+        overview = client.get("/api/matrix-assets/overview", headers=headers)
+        assert overview.status_code == 200, overview.text
+        matrix = next(item for item in overview.json()["talents"] if item["id"] == talent.json()["id"])
+        assert matrix["accounts"][0]["phone"]["masked_number"].endswith("6201")
+        assert matrix["accounts"][0]["identity"]["masked_name"] != "测试姓名"
+        assert matrix["device_count"] == 1
+        history = client.get(f"/api/matrix-assets/accounts/{account['id']}/binding-history", headers=headers)
+        assert history.status_code == 200, history.text
+        assert {item["kind"] for item in history.json()["items"]} == {"phone", "identity", "device"}
+
+        revealed = client.post(f"/api/matrix-assets/reveal/identity/{identity.json()['id']}", headers=headers)
+        assert revealed.status_code == 200
+        assert revealed.json()["fields"]["document_number"] == document_number
+
+    with SessionLocal() as db:
+        raw_phone = db.get(PhoneAsset, phone.json()["id"])
+        raw_identity = db.get(IdentityAsset, identity.json()["id"])
+        raw_device = db.get(MobileDevice, device.json()["id"])
+        assert phone_number not in raw_phone.number_encrypted
+        assert document_number not in raw_identity.document_number_encrypted
+        assert "测试姓名" not in raw_identity.name_encrypted
+        assert serial_number not in raw_device.serial_encrypted
+        assert imei not in raw_device.imei_encrypted
+        assert db.scalar(select(AuditLog).where(AuditLog.action == "matrix.sensitive.reveal", AuditLog.resource_id == identity.json()["id"]))
+
+
+def test_matrix_asset_completion_saves_while_executor_is_offline() -> None:
+    suffix = str(uuid4().int % 100_000_000).zfill(8)
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post("/api/executors", headers=headers, json={"name": f"离线资产终端-{suffix}"})
+        assert node.status_code == 201, node.text
+        account = client.post(
+            "/api/accounts",
+            headers=headers,
+            json={
+                "platform": "xiaohongshu",
+                "handle": f"offline-assets-{suffix}",
+                "display_name": f"离线保存账号{suffix}",
+                "executor_id": node.json()["id"],
+            },
+        )
+        assert account.status_code == 201, account.text
+        phone = client.post(
+            "/api/matrix-assets/phones",
+            headers=headers,
+            json={"label": "离线保存手机号", "number": f"139{suffix}", "status": "active"},
+        ).json()
+        identity = client.post(
+            "/api/matrix-assets/identities",
+            headers=headers,
+            json={
+                "label": "离线保存实名",
+                "subject_type": "personal",
+                "name": "离线保存测试人",
+                "document_type": "prc_id",
+                "document_number": f"22010219900101{suffix[:4]}",
+            },
+        ).json()
+        device = client.post(
+            "/api/matrix-assets/devices",
+            headers=headers,
+            json={"asset_code": f"OFFLINE-MOB-{suffix}", "brand": "Apple", "model": "iPhone", "custodian": "测试负责人"},
+        ).json()
+
+        saved = client.put(
+            f"/api/matrix-assets/accounts/{account.json()['id']}/assets",
+            headers=headers,
+            json={"phone_id": phone["id"], "identity_id": identity["id"], "device_ids": [device["id"]]},
+        )
+        assert saved.status_code == 204, saved.text
+
+        overview = client.get("/api/matrix-assets/overview", headers=headers).json()
+        completed = next(item for item in overview["unassigned_accounts"] if item["id"] == account.json()["id"])
+        assert completed["phone"]["id"] == phone["id"]
+        assert completed["identity"]["id"] == identity["id"]
+        assert [item["id"] for item in completed["devices"]] == [device["id"]]
+        assert completed["executor_status"] == "offline"
+        assert client.post(f"/api/matrix-assets/accounts/{account.json()['id']}/inspect-login", headers=headers).status_code == 409
+
+    with SessionLocal() as db:
+        assert db.scalar(select(AuditLog).where(
+            AuditLog.action == "matrix.account.assets.save",
+            AuditLog.resource_id == account.json()["id"],
+        ))
+
+
+def test_matrix_asset_suggestions_require_human_confirmation() -> None:
+    suffix = uuid4().hex[:8]
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        accounts = client.get("/api/matrix-assets/overview", headers=headers).json()["unassigned_accounts"]
+        assert accounts
+        account = accounts[0]
+        talent = client.post(
+            "/api/matrix-assets/talents",
+            headers=headers,
+            json={"code": f"MATCH-{suffix}", "name": account["display_name"], "aliases": []},
+        ).json()
+        suggestions = client.post("/api/matrix-assets/suggestions/refresh", headers=headers)
+        assert suggestions.status_code == 200, suggestions.text
+        suggestion = next(item for item in suggestions.json() if item["account_id"] == account["id"] and item["talent_id"] == talent["id"])
+        with SessionLocal() as db:
+            assert db.get(TalentAccountBinding, account["id"]) is None
+        confirmed = client.post(f"/api/matrix-assets/suggestions/{suggestion['id']}/confirm", headers=headers, json={})
+        assert confirmed.status_code == 204, confirmed.text
+        with SessionLocal() as db:
+            assert db.get(TalentAccountBinding, account["id"]).talent_id == talent["id"]
+
+
+def test_matrix_asset_excel_import_is_validated_before_commit() -> None:
+    suffix = uuid4().hex[:8]
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        template = client.get("/api/matrix-assets/import-template", headers=headers)
+        assert template.status_code == 200
+        workbook = load_workbook(BytesIO(template.content))
+        workbook["达人档案"].append([f"XLS-{suffix}", f"导入达人{suffix}", "", "导入负责人", ""])
+        workbook["手机号"].append(["导入号码", f"138{suffix[:4]}8899", "中国联通", "基础套餐", "在用", None, ""])
+        workbook["实名主体"].append(["导入实名", "个人", "导入姓名", "身份证", f"22010219920202{suffix[:4]}", "", "", "在用", ""])
+        workbook["移动设备"].append([f"XLS-MOB-{suffix}", "Huawei", "Mate 60 Pro", "HarmonyOS", "4", f"SN-{suffix}", f"860009{suffix[:8]}", "导入负责人", "在用", ""])
+        output = BytesIO()
+        workbook.save(output)
+        validation = client.post(
+            "/api/matrix-assets/import/validate",
+            headers=headers,
+            files={"file": ("matrix-assets.xlsx", output.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        )
+        assert validation.status_code == 200, validation.text
+        assert validation.json()["errors"] == []
+        assert validation.json()["valid_rows"] == 4
+        committed = client.post(f"/api/matrix-assets/import/{validation.json()['token']}/commit", headers=headers)
+        assert committed.status_code == 200, committed.text
+        assert any(item["code"] == f"XLS-{suffix}" for item in client.get("/api/matrix-assets/talents", headers=headers).json())
+
+
+def test_matrix_sensitive_reveal_is_denied_to_viewer() -> None:
+    suffix = uuid4().hex[:8]
+    with TestClient(app) as client:
+        admin_headers = auth_headers(client)
+        phone = client.post(
+            "/api/matrix-assets/phones",
+            headers=admin_headers,
+            json={"label": "权限测试", "number": f"137{suffix[:4]}1122", "status": "active"},
+        ).json()
+        created = client.post(
+            "/api/users",
+            headers=admin_headers,
+            json={"username": f"viewer-{suffix}", "password": "viewer-password-123", "display_name": "只读用户", "role": "viewer"},
+        )
+        assert created.status_code == 201, created.text
+        login_response = client.post("/api/auth/login", data={"username": f"viewer-{suffix}", "password": "viewer-password-123"})
+        viewer_headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
+        assert client.get("/api/matrix-assets/phones", headers=viewer_headers).status_code == 200
+        assert client.post(f"/api/matrix-assets/reveal/phone/{phone['id']}", headers=viewer_headers).status_code == 403
+        assert client.post("/api/matrix-assets/talents", headers=viewer_headers, json={"code": "DENIED", "name": "无权限"}).status_code == 403
+
+
+def test_login_identity_observation_is_compared_and_human_confirmed() -> None:
+    suffix = uuid4().hex[:8]
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post("/api/executors", headers=headers, json={"name": f"身份核验终端-{suffix}"}).json()
+        node_headers = {"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]}
+        client.post(
+            "/api/executors/heartbeat",
+            headers=node_headers,
+            json={"hostname": "IDENTITY-PC", "version": "0.1.0", "capabilities": ["inspect_login_identity"]},
+        )
+        account = client.post(
+            "/api/accounts",
+            headers=headers,
+            json={"platform": "douyin", "handle": f"matrix-{suffix}", "display_name": f"核验达人{suffix}", "executor_id": node["id"]},
+        ).json()
+        inspection = client.post(f"/api/matrix-assets/accounts/{account['id']}/inspect-login", headers=headers)
+        assert inspection.status_code == 202, inspection.text
+        claimed = client.post("/api/executors/commands/claim", headers=node_headers).json()
+        assert claimed["id"] == inspection.json()["command_id"]
+        reported = client.post(
+            f"/api/executors/commands/{claimed['id']}/report",
+            headers=node_headers,
+            json={
+                "status": "completed",
+                "result": {"identity": {"display_name": account["display_name"], "handle": account["handle"], "page_url": "https://creator.douyin.com/", "source": "creator_web_visible_profile"}},
+            },
+        )
+        assert reported.status_code == 204, reported.text
+        observations = client.get(f"/api/matrix-assets/accounts/{account['id']}/login-observations", headers=headers).json()
+        assert observations[0]["auto_status"] == "matched"
+        assert observations[0]["review_status"] == "pending"
+        reviewed = client.post(
+            f"/api/matrix-assets/login-observations/{observations[0]['id']}/review",
+            headers=headers,
+            json={"decision": "confirmed_match"},
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        assert reviewed.json()["review_status"] == "confirmed_match"

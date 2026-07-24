@@ -1,0 +1,1 @@
+Use case: ui-mockup. Asset type: 16:9 Chinese product slide. Exact title: “数据中心：从矩阵趋势看到单条作品表现”. Split screen: left analytics overview with donut chart and filters; right detailed table of content performance and one button exactly “导出 Excel”. Notion-style Chinese SaaS, clean light gray, white cards, blue accent. No logo, watermark, slide number, other readable text.

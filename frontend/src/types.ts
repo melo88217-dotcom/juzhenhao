@@ -167,3 +167,140 @@ export interface InteractionSummary {
   unread: number
   total: number
 }
+
+export type MatrixLoginStatus = 'matched' | 'mismatched' | 'pending' | 'unavailable'
+
+export interface TalentAsset {
+  id: string
+  code: string
+  name: string
+  aliases: string[]
+  avatar_url: string | null
+  owner_name: string
+  status: string
+  note: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PhoneAsset {
+  id: string
+  label: string
+  masked_number: string
+  last_four: string
+  carrier: string
+  plan_name: string
+  status: string
+  expires_at: string | null
+  note: string
+  archived_at: string | null
+  account_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface IdentityAsset {
+  id: string
+  label: string
+  subject_type: string
+  masked_name: string
+  document_type: string
+  masked_document_number: string
+  document_last_four: string
+  company_name: string
+  status: string
+  note: string
+  archived_at: string | null
+  account_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface MobileDeviceAsset {
+  id: string
+  asset_code: string
+  brand: string
+  model: string
+  os_name: string
+  os_version: string
+  masked_serial: string
+  masked_imei: string
+  custodian: string
+  status: string
+  note: string
+  archived_at: string | null
+  active_account_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface MatrixAccount {
+  id: string
+  platform: Platform
+  display_name: string
+  handle: string
+  login_valid: boolean
+  executor_name: string
+  executor_status: 'online' | 'offline' | 'unbound'
+  phone: PhoneAsset | null
+  identity: IdentityAsset | null
+  devices: MobileDeviceAsset[]
+  login_status: MatrixLoginStatus
+  observed_display_name: string
+  observed_handle: string
+  observed_at: string | null
+}
+
+export interface TalentMatrix extends TalentAsset {
+  accounts: MatrixAccount[]
+  platform_count: number
+  platform_coverage_complete: boolean
+  login_status: MatrixLoginStatus
+  phone_count: number
+  identity_count: number
+  device_count: number
+}
+
+export interface MatrixRisk {
+  id: string
+  type: string
+  tone: 'danger' | 'warning' | 'info'
+  title: string
+  detail: string
+  talent_id: string | null
+  account_id: string | null
+}
+
+export interface MatrixOverview {
+  stats: { talents: number; accounts: number; coverage_rate: number; login_pending: number; active_phones: number; active_devices: number }
+  talents: TalentMatrix[]
+  unassigned_accounts: MatrixAccount[]
+  risks: MatrixRisk[]
+  pending_suggestions: number
+}
+
+export interface MatrixSuggestion {
+  id: string
+  account_id: string
+  account_name: string
+  platform: Platform
+  talent_id: string
+  talent_name: string
+  score: number
+  reasons: string[]
+  status: string
+  created_at: string
+}
+
+export interface LoginObservation {
+  id: string
+  account_id: string
+  command_id: string | null
+  observed_display_name: string
+  observed_handle: string
+  avatar_url: string | null
+  page_url: string
+  auto_status: string
+  review_status: string
+  detected_at: string
+}

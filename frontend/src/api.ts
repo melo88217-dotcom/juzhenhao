@@ -1,7 +1,15 @@
 import type { User } from './types'
 
 const baseUrl = import.meta.env.VITE_API_BASE_URL || '/api'
+const REQUEST_TIMEOUT_MS = 10_000
+const READ_RETRY_COUNT = 1
 let redirectingToLogin = false
+
+class ApiRequestError extends Error {
+  constructor(message: string, public status = 0) { super(message) }
+}
+
+const wait = (milliseconds: number) => new Promise(resolve => window.setTimeout(resolve, milliseconds))
 
 export function getToken() {
   return localStorage.getItem('zhiyamedia_token')
@@ -35,22 +43,54 @@ export function logout() {
   }
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function requestOnce<T>(path: string, init: RequestInit): Promise<T> {
   const headers = new Headers(init.headers)
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${baseUrl}${path}`, { ...init, headers })
+  const controller = new AbortController()
+  const abortFromCaller = () => controller.abort()
+  init.signal?.addEventListener('abort', abortFromCaller, { once: true })
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(`${baseUrl}${path}`, { ...init, headers, signal: controller.signal })
+  } catch (reason) {
+    if (controller.signal.aborted && !init.signal?.aborted) {
+      throw new ApiRequestError('请求超时，后端暂时没有响应，请稍后重试')
+    }
+    if (init.signal?.aborted) throw reason
+    throw new ApiRequestError('无法连接服务器，请检查项目是否仍在运行')
+  } finally {
+    window.clearTimeout(timeout)
+    init.signal?.removeEventListener('abort', abortFromCaller)
+  }
   if (response.status === 401) {
     logout()
-    throw new Error('登录已失效')
+    throw new ApiRequestError('登录已失效', 401)
   }
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}))
-    throw new Error(payload.detail || `请求失败 (${response.status})`)
+    throw new ApiRequestError(payload.detail || `请求失败 (${response.status})`, response.status)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method || 'GET').toUpperCase()
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestOnce<T>(path, init)
+    } catch (reason) {
+      const retryable = reason instanceof ApiRequestError && (reason.status === 0 || reason.status >= 500)
+      if (method === 'GET' && retryable && attempt < READ_RETRY_COUNT) {
+        await wait(400)
+        continue
+      }
+      throw reason
+    }
+  }
 }
 
 export function authenticatedDownload(path: string, filename: string) {

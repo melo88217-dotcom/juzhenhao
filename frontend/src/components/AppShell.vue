@@ -11,6 +11,7 @@ import {
   Gauge,
   LogOut,
   MonitorCog,
+  PackageSearch,
   Send,
   Settings,
   UsersRound,
@@ -28,11 +29,21 @@ const runtime = ref<RuntimeStatus | null>(null)
 const schedule = ref<CollectionSchedule | null>(null)
 const commands = ref<ExecutorCommand[]>([])
 const interactionSummary = ref<InteractionSummary>({ unread: 0, total: 0 })
-let statusTimer: number | undefined
+const systemOnline = ref(true)
+const IDLE_STATUS_INTERVAL_MS = 180_000
+const ACTIVE_STATUS_INTERVAL_MS = 60_000
+const MESSAGE_INTERVAL_MS = 180_000
+let taskStatusTimer: number | undefined
+let messageTimer: number | undefined
+let staticStatusLoading = false
+let taskStatusLoading = false
+let messageLoading = false
+let statusStopped = false
 
 const navigation = [
   { path: '/', label: '仪表盘', icon: Gauge },
   { path: '/accounts', label: '账号管理', icon: UsersRound },
+  { path: '/matrix-assets', label: '矩阵资产', icon: PackageSearch },
   { path: '/interactions', label: '消息中心', icon: Bell },
   { path: '/assets', label: '素材管理', icon: FileVideo },
   { path: '/publish', label: '矩阵发布', icon: Send },
@@ -48,18 +59,101 @@ const activeCommands = computed(() => commands.value.filter((item) => ['running'
 const queuedCommands = computed(() => commands.value.filter((item) => item.status === 'queued').length)
 const dataModeText = computed(() => runtime.value?.data_mode === 'demo' ? '演示数据' : runtime.value?.data_mode === 'mixed' ? '混合数据' : '真实数据')
 const scheduleText = computed(() => !schedule.value?.enabled ? '自动同步已关闭' : `每日同步：${schedule.value.times.join('、')}`)
-async function loadStatus() {
+
+function hasActiveWork() {
+  return commands.value.some((item) => ['queued', 'running', 'waiting_human'].includes(item.status))
+}
+
+function clearStatusTimers() {
+  if (taskStatusTimer !== undefined) window.clearTimeout(taskStatusTimer)
+  if (messageTimer !== undefined) window.clearTimeout(messageTimer)
+  taskStatusTimer = undefined
+  messageTimer = undefined
+}
+
+function scheduleTaskStatus() {
+  if (statusStopped || document.hidden) return
+  if (taskStatusTimer !== undefined) window.clearTimeout(taskStatusTimer)
+  const interval = hasActiveWork() ? ACTIVE_STATUS_INTERVAL_MS : IDLE_STATUS_INTERVAL_MS
+  taskStatusTimer = window.setTimeout(() => {
+    taskStatusTimer = undefined
+    void loadTaskStatus()
+  }, interval)
+}
+
+function scheduleMessages() {
+  if (statusStopped || document.hidden) return
+  if (messageTimer !== undefined) window.clearTimeout(messageTimer)
+  messageTimer = window.setTimeout(() => {
+    messageTimer = undefined
+    void loadMessages()
+  }, MESSAGE_INTERVAL_MS)
+}
+
+async function loadStaticStatus() {
+  if (statusStopped || document.hidden || staticStatusLoading) return
+  staticStatusLoading = true
   try {
-    ;[runtime.value, schedule.value, commands.value, interactionSummary.value] = await Promise.all([
+    ;[runtime.value, schedule.value] = await Promise.all([
       apiFetch<RuntimeStatus>('/settings/runtime'),
       apiFetch<CollectionSchedule>('/settings/collection-schedule'),
-      apiFetch<ExecutorCommand[]>('/executors/commands?limit=500'),
-      apiFetch<InteractionSummary>('/interactions/summary'),
     ])
-  } catch { /* 页面自身会显示业务错误，状态栏保持上次结果 */ }
+    systemOnline.value = true
+  } catch { systemOnline.value = false }
+  finally {
+    staticStatusLoading = false
+  }
 }
-onMounted(async () => { await loadStatus(); statusTimer = window.setInterval(loadStatus, 15000) })
-onUnmounted(() => { if (statusTimer) window.clearInterval(statusTimer) })
+
+async function loadTaskStatus() {
+  if (statusStopped || document.hidden || taskStatusLoading) return
+  taskStatusLoading = true
+  try {
+    commands.value = await apiFetch<ExecutorCommand[]>('/executors/commands?limit=500')
+    systemOnline.value = true
+  } catch { systemOnline.value = false }
+  finally {
+    taskStatusLoading = false
+    scheduleTaskStatus()
+  }
+}
+
+async function loadMessages() {
+  if (statusStopped || document.hidden || messageLoading) return
+  messageLoading = true
+  try {
+    interactionSummary.value = await apiFetch<InteractionSummary>('/interactions/summary')
+    systemOnline.value = true
+  } catch { systemOnline.value = false }
+  finally {
+    messageLoading = false
+    scheduleMessages()
+  }
+}
+
+async function refreshAllStatus() {
+  if (statusStopped || document.hidden) return
+  clearStatusTimers()
+  await Promise.all([loadStaticStatus(), loadTaskStatus(), loadMessages()])
+}
+
+function handleStatusVisibilityChange() {
+  if (document.hidden) {
+    clearStatusTimers()
+    return
+  }
+  void refreshAllStatus()
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleStatusVisibilityChange)
+  void refreshAllStatus()
+})
+onUnmounted(() => {
+  statusStopped = true
+  clearStatusTimers()
+  document.removeEventListener('visibilitychange', handleStatusVisibilityChange)
+})
 </script>
 
 <template>
@@ -121,7 +215,7 @@ onUnmounted(() => { if (statusTimer) window.clearInterval(statusTimer) })
       </main>
 
       <footer class="statusbar">
-        <span><i class="status-dot success" /> 系统状态正常</span>
+        <span><i class="status-dot" :class="systemOnline ? 'success' : 'danger'" /> {{ systemOnline ? '系统状态正常' : '服务器连接异常' }}</span>
         <span>执行中 <b>{{ activeCommands }}</b></span>
         <span>队列中 <b>{{ queuedCommands }}</b></span>
         <span class="statusbar-right">{{ scheduleText }}</span>

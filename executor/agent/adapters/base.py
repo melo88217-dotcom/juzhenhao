@@ -352,6 +352,91 @@ class BasePlatformAdapter:
         page.bring_to_front()
         return {"platform": self.platform, "credentials_filled": False, "waiting_for_human_login": True}
 
+    def _read_identity_from_page(self, page: Page) -> dict[str, Any]:
+        display_name = ""
+        for selector in (
+            "[data-testid*='user-name']",
+            "[data-testid*='nickname']",
+            "[class*='userName']",
+            "[class*='user-name']",
+            "[class*='nickname']",
+            "[class*='account-name']",
+            "[class*='userInfo'] [class*='name']",
+            "header [class*='name']",
+        ):
+            try:
+                locator = page.locator(selector).first
+                visible = locator.is_visible(timeout=500) if hasattr(locator, "is_visible") else True
+                if locator.count() and visible:
+                    candidate = locator.inner_text(timeout=1_000).strip()
+                    if 1 <= len(candidate) <= 80 and "登录" not in candidate:
+                        display_name = candidate.splitlines()[0].strip()
+                        break
+            except (AttributeError, PlaywrightTimeoutError, PlaywrightError):
+                continue
+
+        body_text = ""
+        try:
+            body_text = page.locator("body").inner_text(timeout=2_000)
+        except (PlaywrightTimeoutError, PlaywrightError):
+            pass
+        handle = ""
+        for pattern in (
+            r"(?:抖音号|快手号|小红书号|微信号|账号ID|帐号ID|用户ID)[：:\s]*([A-Za-z0-9._-]{3,80})",
+            r"(?:账号|帐号)[：:]\s*@?([A-Za-z0-9._-]{3,80})",
+        ):
+            match = re.search(pattern, body_text, re.IGNORECASE)
+            if match:
+                handle = match.group(1).strip()
+                break
+
+        avatar_url = None
+        for selector in (
+            "[data-testid*='avatar'] img",
+            "[class*='avatar'] img",
+            "header img[src]",
+        ):
+            try:
+                locator = page.locator(selector).first
+                if locator.count():
+                    source = locator.get_attribute("src", timeout=1_000)
+                    if source and not source.startswith("data:"):
+                        avatar_url = source
+                        break
+            except (AttributeError, PlaywrightTimeoutError, PlaywrightError):
+                continue
+
+        return {
+            "display_name": display_name,
+            "handle": handle,
+            "avatar_url": avatar_url,
+            "page_url": page.url,
+            "source": "creator_web_visible_profile",
+            "confidence": "high" if handle else "medium" if display_name else "unavailable",
+        }
+
+    def inspect_login_identity(self, _: dict[str, Any]) -> dict[str, Any]:
+        page = self._page()
+        self._navigate_to_data_page(page)
+        page.bring_to_front()
+        challenge = self._challenge_reason(page)
+        if challenge:
+            return {
+                "identity": {},
+                "completeness": "partial",
+                "missing_reason": challenge,
+                "page_url": page.url,
+            }
+        identity = self._read_identity_from_page(page)
+        available = bool(identity.get("handle") or identity.get("display_name"))
+        return {
+            "identity": identity,
+            "completeness": "complete" if available else "partial",
+            "missing_reason": None if available else "当前平台页面未显示可识别的账号昵称或账号标识",
+            "page_url": page.url,
+            "read_only": True,
+        }
+
     def collect_account(self, _: dict[str, Any]) -> dict[str, Any]:
         page = self._page()
         captured: list[tuple[str, Any]] = []
@@ -394,6 +479,7 @@ class BasePlatformAdapter:
             raise RuntimeError(f"该平台数据页尚未用授权账号验收；证据：{evidence['screenshot_path']}")
         result = {
             "metrics": metrics,
+            "identity": self._read_identity_from_page(page),
             "videos": [video for _, body in captured for video in extract_videos_from_json(body)],
             "raw_payload": {
                 "source": "creator_web",

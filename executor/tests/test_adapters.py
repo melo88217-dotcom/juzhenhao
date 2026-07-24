@@ -241,6 +241,37 @@ def test_parse_kuaishou_home_metrics_from_authorized_profile() -> None:
     assert parsed["completeness"] == "partial"
 
 
+def test_parse_kuaishou_profile_menu_followers_uses_lifetime_count_not_net_growth() -> None:
+    assert kuaishou_adapter.parse_kuaishou_profile_followers("设计师小美\n3 粉丝\n1 关注\n156 获赞") == 3
+    assert kuaishou_adapter.parse_kuaishou_profile_followers("粉丝 1.2万\n关注 6") == 12_000
+    assert kuaishou_adapter.parse_kuaishou_profile_followers("净增粉丝量 昨日 +8") is None
+
+
+def test_kuaishou_visible_metrics_promote_profile_menu_followers_to_lifetime(monkeypatch) -> None:
+    class Body:
+        first = None
+
+        def __init__(self) -> None:
+            self.first = self
+
+        def inner_text(self, **_: object) -> str:
+            return "播放量 昨日 +0 128 点赞量 昨日 +0 16 评论量 昨日 +0 4"
+
+    class Page:
+        def locator(self, _selector: str) -> Body:
+            return Body()
+
+    adapter = ADAPTERS["kuaishou"]("kuaishou", object())  # type: ignore[arg-type]
+    monkeypatch.setattr(adapter, "_read_profile_followers", lambda _page: 3)
+
+    parsed = adapter._parse_visible_metrics(Page())  # type: ignore[arg-type]
+
+    assert parsed["metrics"]["followers"] == 3
+    assert parsed["metric_scopes"]["followers"] == "lifetime"
+    assert "followers" not in parsed["missing_metrics"]
+    assert parsed["extra_metrics"]["followers_source"] == "profile_menu"
+
+
 def test_parse_wechat_channels_home_profile_while_yesterday_data_is_loading() -> None:
     parsed = wechat_channels_adapter.parse_wechat_channels_home_text("""
         设计师-小美.
@@ -876,6 +907,46 @@ def test_executor_reports_open_login_as_waiting_human(monkeypatch) -> None:
     assert "扫码" in str(reports[0]["requires_human_reason"])
 
 
+def test_executor_reports_login_identity_as_read_only_observation(monkeypatch) -> None:
+    reports: list[dict] = []
+
+    class FakeClient:
+        def report(self, command_id: str, **payload: object) -> None:
+            reports.append({"command_id": command_id, **payload})
+
+    class FakeBrowsers:
+        def context_for(self, _: str) -> object:
+            return object()
+
+    class FakeAdapter:
+        def __init__(self, _: str, __: object) -> None:
+            pass
+
+        def inspect_login_identity(self, _: dict) -> dict:
+            return {
+                "identity": {"display_name": "装修老韩", "handle": "laohan-001", "source": "creator_web_visible_profile"},
+                "completeness": "complete",
+                "read_only": True,
+            }
+
+    monkeypatch.setitem(executor_main.ADAPTERS, "douyin", FakeAdapter)
+    agent = ExecutorAgent.__new__(ExecutorAgent)
+    agent.settings = executor_main.ExecutorSettings(executor_browser_mode="automated")
+    agent.client = FakeClient()  # type: ignore[assignment]
+    agent.browsers = FakeBrowsers()  # type: ignore[assignment]
+
+    agent.process({
+        "id": "identity-command-1",
+        "kind": "inspect_login_identity",
+        "account_id": "account-1",
+        "payload": {"platform": "douyin"},
+    })
+
+    assert reports[0]["status"] == "completed"
+    assert reports[0]["result"]["identity"]["handle"] == "laohan-001"
+    assert reports[0]["result"]["read_only"] is True
+
+
 def test_executor_reports_prepared_publish_as_waiting_for_human(monkeypatch, tmp_path) -> None:
     reports: list[dict] = []
 
@@ -983,6 +1054,7 @@ def test_each_platform_has_an_independent_versioned_adapter() -> None:
         assert hasattr(adapter_type, "collect_videos")
         assert hasattr(adapter_type, "preflight_publish")
         assert hasattr(adapter_type, "collect_interactions")
+        assert hasattr(adapter_type, "inspect_login_identity")
 
 
 def test_interaction_parser_keeps_only_supported_message_types() -> None:

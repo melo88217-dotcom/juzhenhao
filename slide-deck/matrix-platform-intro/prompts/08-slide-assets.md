@@ -1,0 +1,1 @@
+Use case: ui-mockup. Asset type: 16:9 Chinese product slide. Exact title: “素材管理：一次入库，随时用于矩阵发布”. Bento-grid asset library with video thumbnail cards, caption snippets represented as gray lines, and a conspicuous blue action button exactly “创建发布”. Clean Notion SaaS visual, #F7F7F5, white cards, thin borders, blue accent. No logos, watermark, slide number, or other readable text.

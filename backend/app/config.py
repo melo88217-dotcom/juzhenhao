@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     app_name: str = "致雅传媒矩阵管理平台"
     database_url: str = "sqlite:///./backend/data/zhiyamedia.db"
     jwt_secret: str = ""
+    matrix_asset_encryption_key: str = ""
     jwt_expire_minutes: int = 480
     bootstrap_admin_username: str = "admin"
     bootstrap_admin_password: str = ""
@@ -33,6 +34,8 @@ class Settings(BaseSettings):
     def validate_security(self) -> None:
         if self.app_env != "development" and len(self.jwt_secret) < 32:
             raise RuntimeError("JWT_SECRET must contain at least 32 characters outside development")
+        if self.app_env != "development" and not self.matrix_asset_encryption_key:
+            raise RuntimeError("MATRIX_ASSET_ENCRYPTION_KEY is required outside development")
         if not 0 <= self.daily_sync_hour <= 23:
             raise RuntimeError("DAILY_SYNC_HOUR must be between 0 and 23")
         if self.scheduler_poll_seconds < 5:

@@ -1,0 +1,1 @@
+Use case: ui-mockup. Asset type: 16:9 Chinese product slide. Exact title: “任务管理：每个子任务的进度都清晰可见”. A task list expanded to platform subtasks with colored status pills exactly “待执行”, “执行中”, “待确认”, “已发布”, “失败”, plus progress bars. Crisp SaaS Notion style, white cards, #2383E2 blue, green, yellow, red. No logos, watermark, page number, or other readable text.

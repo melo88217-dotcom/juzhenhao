@@ -97,13 +97,21 @@ async function main() {
   console.log(`[dev:safe] 前端：http://localhost:${ports.FRONTEND_PORT}`);
   console.log(`[dev:safe] API：http://localhost:${ports.BACKEND_PORT}`);
 
+  const logDir = path.join(root, 'runtime-logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  const backendLogPath = path.join(logDir, 'backend.log');
+  const frontendLogPath = path.join(logDir, 'frontend.log');
+  const backendLog = fs.openSync(backendLogPath, 'a');
+  const frontendLog = fs.openSync(frontendLogPath, 'a');
+  console.log(`[dev:safe] 运行日志：${logDir}`);
+
   const backend = spawn(python, [
     '-m', 'uvicorn', 'app.main:app',
     '--app-dir', 'backend',
     '--host', env.BACKEND_HOST,
     '--port', String(ports.BACKEND_PORT),
-    '--reload',
-  ], { cwd: root, env, stdio: 'inherit', windowsHide: true });
+    '--no-access-log',
+  ], { cwd: root, env, stdio: ['ignore', backendLog, backendLog], windowsHide: true });
 
   const frontendCommand = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'npm';
   const frontendArgs = process.platform === 'win32'
@@ -112,7 +120,7 @@ async function main() {
   const frontend = spawn(frontendCommand, frontendArgs, {
     cwd: path.join(root, 'frontend'),
     env,
-    stdio: 'inherit',
+    stdio: ['ignore', frontendLog, frontendLog],
     windowsHide: true,
   });
 
@@ -122,6 +130,8 @@ async function main() {
     if (stopping) return;
     stopping = true;
     children.forEach(stopProcessTree);
+    fs.closeSync(backendLog);
+    fs.closeSync(frontendLog);
     process.exit(exitCode);
   };
 

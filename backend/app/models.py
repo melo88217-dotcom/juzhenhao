@@ -176,6 +176,197 @@ class AccountArchive(Base):
     archived_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
+class TalentProfile(Base):
+    __tablename__ = "talent_profiles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), index=True)
+    aliases: Mapped[list[str]] = mapped_column(JSON, default=list)
+    avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    owner_name: Mapped[str] = mapped_column(String(80), default="未分配")
+    status: Mapped[str] = mapped_column(String(30), default="active", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class PhoneAsset(Base):
+    __tablename__ = "phone_assets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    label: Mapped[str] = mapped_column(String(120), default="")
+    number_encrypted: Mapped[str] = mapped_column(Text)
+    number_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    last_four: Mapped[str] = mapped_column(String(4), index=True)
+    carrier: Mapped[str] = mapped_column(String(80), default="")
+    plan_name: Mapped[str] = mapped_column(String(120), default="")
+    status: Mapped[str] = mapped_column(String(30), default="active", index=True)
+    expires_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class IdentityAsset(Base):
+    __tablename__ = "identity_assets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    label: Mapped[str] = mapped_column(String(120), default="")
+    subject_type: Mapped[str] = mapped_column(String(30), default="personal", index=True)
+    name_encrypted: Mapped[str] = mapped_column(Text)
+    name_mask: Mapped[str] = mapped_column(String(40))
+    document_type: Mapped[str] = mapped_column(String(40), default="prc_id")
+    document_number_encrypted: Mapped[str] = mapped_column(Text)
+    document_number_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    document_last_four: Mapped[str] = mapped_column(String(4), index=True)
+    company_name: Mapped[str] = mapped_column(String(200), default="")
+    legal_representative_encrypted: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(30), default="active", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class MobileDevice(Base):
+    __tablename__ = "mobile_devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    asset_code: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    brand: Mapped[str] = mapped_column(String(80), default="")
+    model: Mapped[str] = mapped_column(String(120), default="")
+    os_name: Mapped[str] = mapped_column(String(60), default="")
+    os_version: Mapped[str] = mapped_column(String(60), default="")
+    serial_encrypted: Mapped[str] = mapped_column(Text, default="")
+    serial_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    serial_last_four: Mapped[str] = mapped_column(String(4), default="")
+    imei_encrypted: Mapped[str] = mapped_column(Text, default="")
+    imei_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    imei_last_four: Mapped[str] = mapped_column(String(4), default="")
+    custodian: Mapped[str] = mapped_column(String(80), default="")
+    status: Mapped[str] = mapped_column(String(30), default="active", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class TalentAccountBinding(Base):
+    __tablename__ = "talent_account_bindings"
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    talent_id: Mapped[str] = mapped_column(
+        ForeignKey("talent_profiles.id", ondelete="CASCADE"), index=True
+    )
+    confirmed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+
+class TalentAccountSuggestion(Base):
+    __tablename__ = "talent_account_suggestions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), index=True
+    )
+    talent_id: Mapped[str] = mapped_column(
+        ForeignKey("talent_profiles.id", ondelete="CASCADE"), index=True
+    )
+    score: Mapped[int] = mapped_column(Integer)
+    reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
+    reviewed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+
+    __table_args__ = (UniqueConstraint("account_id", "talent_id", name="uq_suggestion_account_talent"),)
+
+
+class AccountPhoneBinding(Base):
+    __tablename__ = "account_phone_bindings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), index=True
+    )
+    phone_id: Mapped[str] = mapped_column(ForeignKey("phone_assets.id", ondelete="CASCADE"), index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    bound_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    unbound_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    changed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class AccountIdentityBinding(Base):
+    __tablename__ = "account_identity_bindings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), index=True
+    )
+    identity_id: Mapped[str] = mapped_column(
+        ForeignKey("identity_assets.id", ondelete="CASCADE"), index=True
+    )
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    bound_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    unbound_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    changed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class AccountDeviceBinding(Base):
+    __tablename__ = "account_device_bindings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), index=True
+    )
+    device_id: Mapped[str] = mapped_column(ForeignKey("mobile_devices.id", ondelete="CASCADE"), index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    first_login_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    unbound_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    changed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+    __table_args__ = (UniqueConstraint("account_id", "device_id", name="uq_account_device"),)
+
+
+class WebLoginObservation(Base):
+    __tablename__ = "web_login_observations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), index=True
+    )
+    command_id: Mapped[str | None] = mapped_column(
+        ForeignKey("executor_commands.id", ondelete="SET NULL"), nullable=True, unique=True
+    )
+    observed_display_name: Mapped[str] = mapped_column(String(160), default="")
+    observed_handle: Mapped[str] = mapped_column(String(160), default="")
+    avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    page_url: Mapped[str] = mapped_column(String(500), default="")
+    auto_status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
+    review_status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
+    reviewed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, index=True)
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class MatrixImportBatch(Base):
+    __tablename__ = "matrix_import_batches"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4_str)
+    payload_encrypted: Mapped[str] = mapped_column(Text)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(30), default="validated", index=True)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    committed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class AccountMetricSnapshot(Base):
     __tablename__ = "account_metric_snapshots"
 

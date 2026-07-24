@@ -61,7 +61,7 @@ onMounted(load)
 </script>
 
 <template>
-  <PageHeading title="消息中心" description="统一查看所有矩阵账号的新私信、新评论和评论回复；系统每30分钟并加入随机延迟检查一次。">
+  <PageHeading title="消息中心" description="统一查看所有矩阵账号的新私信、新评论和评论回复；系统每3小时并加入0～8分钟随机延迟检查一次。">
     <button class="button" @click="load"><RefreshCw :size="13" /> 刷新</button>
     <button class="button primary" :disabled="!messages.some(item => !item.is_read)" @click="markAllRead"><CheckCheck :size="13" /> 全部已读</button>
   </PageHeading>
