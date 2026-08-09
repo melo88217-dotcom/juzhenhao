@@ -169,6 +169,7 @@ class DeviceOut(ORMModel):
     note: str
     archived_at: datetime | None
     active_account_count: int = 0
+    active_talent_count: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -180,7 +181,13 @@ class BindAssetIn(BaseModel):
 class CompleteAccountAssetsIn(BaseModel):
     phone_id: str | None = None
     identity_id: str | None = None
-    device_ids: list[str] = Field(default_factory=list, max_length=20)
+    # Kept for compatibility with older clients. New UI manages a single
+    # current device through the talent/IP endpoint.
+    device_ids: list[str] = Field(default_factory=list, max_length=1)
+
+
+class AssignTalentDeviceIn(BaseModel):
+    device_id: str | None = None
 
 
 class ConfirmSuggestionIn(BaseModel):
@@ -215,6 +222,7 @@ class TalentMatrixItem(TalentOut):
     login_status: str = "unavailable"
     phone_count: int = 0
     identity_count: int = 0
+    device: DeviceOut | None = None
     device_count: int = 0
 
 

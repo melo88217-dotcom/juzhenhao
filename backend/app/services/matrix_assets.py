@@ -32,6 +32,7 @@ from ..models import (
     PlatformAccount,
     TalentAccountBinding,
     TalentAccountSuggestion,
+    TalentDeviceBinding,
     TalentProfile,
     User,
     WebLoginObservation,
@@ -87,9 +88,12 @@ def identity_out(db: Session, item: IdentityAsset) -> IdentityOut:
 
 
 def device_out(db: Session, item: MobileDevice) -> DeviceOut:
-    count = len(list(db.scalars(select(AccountDeviceBinding.id).where(
+    account_count = len(list(db.scalars(select(AccountDeviceBinding.id).where(
         AccountDeviceBinding.device_id == item.id,
         AccountDeviceBinding.active.is_(True),
+    ))))
+    talent_count = len(list(db.scalars(select(TalentDeviceBinding.talent_id).where(
+        TalentDeviceBinding.device_id == item.id,
     ))))
     return DeviceOut(
         id=item.id,
@@ -104,10 +108,87 @@ def device_out(db: Session, item: MobileDevice) -> DeviceOut:
         status=item.status,
         note=item.note,
         archived_at=item.archived_at,
-        active_account_count=count,
+        active_account_count=account_count,
+        active_talent_count=talent_count,
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
+
+
+def _sync_account_device_binding(
+    db: Session,
+    *,
+    account_id: str,
+    device_id: str | None,
+    user_id: str | None,
+) -> None:
+    """Keep legacy account rows as derived history for the IP-level assignment."""
+    now = utc_now()
+    bindings = {
+        item.device_id: item
+        for item in db.scalars(
+            select(AccountDeviceBinding).where(AccountDeviceBinding.account_id == account_id)
+        )
+    }
+    for existing_device_id, binding in bindings.items():
+        if binding.active and existing_device_id != device_id:
+            binding.active = False
+            binding.unbound_at = now
+            binding.changed_by = user_id
+    if not device_id:
+        return
+    current = bindings.get(device_id)
+    if current:
+        current.active = True
+        current.last_seen_at = now
+        current.unbound_at = None
+        current.changed_by = user_id
+    else:
+        db.add(AccountDeviceBinding(
+            account_id=account_id,
+            device_id=device_id,
+            changed_by=user_id,
+        ))
+
+
+def assign_talent_device(
+    db: Session,
+    *,
+    talent_id: str,
+    device_id: str | None,
+    user: User,
+) -> str | None:
+    """Assign one current device to an IP; device_id may be shared by other IPs."""
+    binding = db.get(TalentDeviceBinding, talent_id)
+    previous_device_id = binding.device_id if binding else None
+    now = utc_now()
+    if device_id:
+        if binding:
+            binding.device_id = device_id
+            binding.assigned_by = user.id
+            binding.assigned_at = now
+            binding.updated_at = now
+        else:
+            db.add(TalentDeviceBinding(
+                talent_id=talent_id,
+                device_id=device_id,
+                assigned_by=user.id,
+            ))
+    elif binding:
+        db.delete(binding)
+
+    for account_id in db.scalars(
+        select(TalentAccountBinding.account_id).where(
+            TalentAccountBinding.talent_id == talent_id
+        )
+    ):
+        _sync_account_device_binding(
+            db,
+            account_id=account_id,
+            device_id=device_id,
+            user_id=user.id,
+        )
+    return previous_device_id
 
 
 def _normalize_identity(value: str) -> str:
@@ -231,6 +312,10 @@ def build_overview(
     for binding in talent_bindings:
         if binding.account_id in account_by_id and binding.talent_id in talent_by_id:
             accounts_by_talent[binding.talent_id].append(account_by_id[binding.account_id])
+    talent_device_bindings = {
+        item.talent_id: item.device_id
+        for item in db.scalars(select(TalentDeviceBinding))
+    }
 
     phone_bindings = {
         item.account_id: item.phone_id
@@ -276,6 +361,7 @@ def build_overview(
     required_platforms = {item.value for item in ACTIVE_PLATFORMS}
     for talent in talents:
         talent_accounts = [account_item(item) for item in accounts_by_talent.get(talent.id, [])]
+        talent_device = devices.get(talent_device_bindings.get(talent.id, ""))
         platform_values = {item.platform.value for item in talent_accounts}
         statuses = {item.login_status for item in talent_accounts}
         aggregate_status = (
@@ -292,7 +378,8 @@ def build_overview(
             login_status=aggregate_status,
             phone_count=len({entry.phone.id for entry in talent_accounts if entry.phone}),
             identity_count=len({entry.identity.id for entry in talent_accounts if entry.identity}),
-            device_count=len({device.id for entry in talent_accounts for device in entry.devices}),
+            device=device_out(db, talent_device) if talent_device else None,
+            device_count=1 if talent_device else 0,
         )
         if keyword:
             search = _normalize_identity(" ".join([item.name, item.code, *item.aliases, *[a.display_name for a in talent_accounts]]))
@@ -315,13 +402,17 @@ def build_overview(
                 risks.append(RiskItem(id=f"phone-{account.id}", type="missing_phone", tone="warning", title="账号未绑定手机号", detail=detail, talent_id=talent.id, account_id=account.id))
             if not account.identity:
                 risks.append(RiskItem(id=f"identity-{account.id}", type="missing_identity", tone="warning", title="账号未绑定实名", detail=detail, talent_id=talent.id, account_id=account.id))
-            if not account.devices:
-                risks.append(RiskItem(id=f"device-{account.id}", type="missing_device", tone="info", title="账号未绑定移动设备", detail=detail, talent_id=talent.id, account_id=account.id))
             if account.login_status == "mismatched":
                 risks.append(RiskItem(id=f"login-{account.id}", type="login_mismatch", tone="danger", title="网页登录身份不一致", detail=detail, talent_id=talent.id, account_id=account.id))
-        unique_devices = {device.id for account in talent_accounts for device in account.devices}
-        if len(unique_devices) > 2:
-            risks.append(RiskItem(id=f"device-count-{talent.id}", type="device_overuse", tone="info", title="设备登录过多", detail=f"{talent.name} · {len(unique_devices)} 个活跃设备", talent_id=talent.id))
+        if not devices.get(talent_device_bindings.get(talent.id, "")):
+            risks.append(RiskItem(
+                id=f"device-{talent.id}",
+                type="missing_device",
+                tone="info",
+                title="IP未指定登录设备",
+                detail=f"{talent.name} · 请选择当前登录设备",
+                talent_id=talent.id,
+            ))
     for phone in phones.values():
         if phone.archived_at:
             continue
@@ -436,4 +527,11 @@ def bind_account_to_talent(db: Session, *, account_id: str, talent_id: str, user
         suggestion.status = "confirmed" if suggestion.talent_id == talent_id else "rejected"
         suggestion.reviewed_by = user.id
         suggestion.reviewed_at = utc_now()
+    talent_device = db.get(TalentDeviceBinding, talent_id)
+    _sync_account_device_binding(
+        db,
+        account_id=account_id,
+        device_id=talent_device.device_id if talent_device else None,
+        user_id=user.id,
+    )
     return binding

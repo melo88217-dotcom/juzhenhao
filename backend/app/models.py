@@ -266,6 +266,27 @@ class TalentAccountBinding(Base):
     confirmed_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
 
 
+class TalentDeviceBinding(Base):
+    """Current IP-to-device assignment.
+
+    talent_id is the primary key so one IP can only have one current device.
+    device_id is intentionally non-unique because one device may host multiple IPs.
+    Historical changes remain available through account binding history and audit logs.
+    """
+
+    __tablename__ = "talent_device_bindings"
+
+    talent_id: Mapped[str] = mapped_column(
+        ForeignKey("talent_profiles.id", ondelete="CASCADE"), primary_key=True
+    )
+    device_id: Mapped[str] = mapped_column(
+        ForeignKey("mobile_devices.id", ondelete="CASCADE"), index=True
+    )
+    assigned_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    assigned_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
 class TalentAccountSuggestion(Base):
     __tablename__ = "talent_account_suggestions"
 

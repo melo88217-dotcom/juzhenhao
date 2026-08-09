@@ -43,7 +43,7 @@ import { formatDate, platformMeta } from '../utils'
 
 type TabKey = 'overview' | 'talents' | 'phones' | 'identities' | 'devices' | 'risks'
 type FormKind = 'talent' | 'phone' | 'identity' | 'device'
-type BindingDraft = { phone: string; identity: string; devices: string[]; deviceCandidate: string }
+type BindingDraft = { phone: string; identity: string }
 
 const route = useRoute()
 const router = useRouter()
@@ -80,6 +80,8 @@ const selectedTalent = ref<TalentMatrix | null>(null)
 const observations = ref<Record<string, LoginObservation[]>>({})
 const bindSelection = ref<Record<string, BindingDraft>>({})
 const savingAccounts = ref<Record<string, boolean>>({})
+const talentDeviceSelection = ref('')
+const savingTalentDevice = ref(false)
 const unassignedTalent = ref<Record<string, string>>({})
 const formKind = ref<FormKind | null>(null)
 const editingId = ref('')
@@ -88,6 +90,9 @@ const importOpen = ref(false)
 const importFile = ref<File | null>(null)
 const importResult = ref<{ token: string | null; valid_rows: number; errors: Array<{ sheet: string; row: number; message: string }>; sheets: Record<string, number> } | null>(null)
 const revealData = ref<{ title: string; fields: Record<string, string> } | null>(null)
+const selectedTalentDevice = computed(() => (
+  devices.value.find(item => item.id === talentDeviceSelection.value) || null
+))
 
 const headingAction = computed(() => ({
   overview: { label: '新增达人', kind: 'talent' as FormKind },
@@ -116,7 +121,9 @@ async function loadAll() {
       apiFetch<MatrixSuggestion[]>('/matrix-assets/suggestions'),
     ])
     if (selectedTalent.value) {
-      selectedTalent.value = overview.value.talents.find(item => item.id === selectedTalent.value?.id) || null
+      const refreshedTalent = overview.value.talents.find(item => item.id === selectedTalent.value?.id) || null
+      selectedTalent.value = refreshedTalent
+      talentDeviceSelection.value = refreshedTalent?.device?.id || ''
     }
   } catch (reason) { showError(reason, '矩阵资产加载失败') }
   finally { loading.value = false }
@@ -230,13 +237,12 @@ async function reveal(kind: 'phone' | 'identity' | 'device', id: string, title: 
 async function openTalent(talent: TalentMatrix | undefined) {
   if (!talent) return
   selectedTalent.value = talent
+  talentDeviceSelection.value = talent.device?.id || ''
   const next: Record<string, BindingDraft> = {}
   talent.accounts.forEach((account) => {
     next[account.id] = {
       phone: account.phone?.id || '',
       identity: account.identity?.id || '',
-      devices: account.devices.map(item => item.id),
-      deviceCandidate: '',
     }
   })
   bindSelection.value = next
@@ -244,37 +250,16 @@ async function openTalent(talent: TalentMatrix | undefined) {
   observations.value = Object.fromEntries(entries)
 }
 
-function addDraftDevice(accountId: string) {
-  const draft = bindSelection.value[accountId]
-  if (!draft?.deviceCandidate || draft.devices.includes(draft.deviceCandidate)) return
-  draft.devices.push(draft.deviceCandidate)
-  draft.deviceCandidate = ''
-}
-
-function removeDraftDevice(accountId: string, deviceId: string) {
-  const draft = bindSelection.value[accountId]
-  if (!draft) return
-  draft.devices = draft.devices.filter(id => id !== deviceId)
-}
-
-function deviceLabel(deviceId: string) {
-  const device = devices.value.find(item => item.id === deviceId)
-  return device ? `${device.asset_code} · ${device.brand} ${device.model}`.trim() : '未知设备'
-}
-
 function hasBindingChanges(account: MatrixAccount) {
   const draft = bindSelection.value[account.id]
   if (!draft) return false
-  const currentDevices = account.devices.map(item => item.id).sort().join(',')
-  const draftDevices = [...new Set(draft.devices)].sort().join(',')
   return draft.phone !== (account.phone?.id || '')
     || draft.identity !== (account.identity?.id || '')
-    || draftDevices !== currentDevices
 }
 
 function isBindingComplete(account: MatrixAccount) {
   const draft = bindSelection.value[account.id]
-  return Boolean(draft?.phone && draft.identity && draft.devices.length)
+  return Boolean(draft?.phone && draft.identity)
 }
 
 async function saveAssetCompletion(account: MatrixAccount) {
@@ -288,15 +273,37 @@ async function saveAssetCompletion(account: MatrixAccount) {
       body: JSON.stringify({
         phone_id: draft.phone || null,
         identity_id: draft.identity || null,
-        device_ids: [...new Set(draft.devices)],
       }),
     })
-    message.value = `${account.display_name}的手机号、实名和设备信息已保存`
+    message.value = `${account.display_name}的手机号和实名信息已保存`
     const talentId = selectedTalent.value?.id
     await loadAll()
     if (talentId) await openTalent(overview.value.talents.find(item => item.id === talentId))
   } catch (reason) { showError(reason, '补全信息保存失败') }
   finally { savingAccounts.value[account.id] = false }
+}
+
+function hasTalentDeviceChanges() {
+  return talentDeviceSelection.value !== (selectedTalent.value?.device?.id || '')
+}
+
+async function saveTalentDevice() {
+  if (!selectedTalent.value || !hasTalentDeviceChanges()) return
+  savingTalentDevice.value = true
+  error.value = ''
+  const talentId = selectedTalent.value.id
+  try {
+    await apiFetch(`/matrix-assets/talents/${talentId}/device`, {
+      method: 'PUT',
+      body: JSON.stringify({ device_id: talentDeviceSelection.value || null }),
+    })
+    message.value = talentDeviceSelection.value
+      ? `${selectedTalent.value.name}的当前登录设备已保存`
+      : `${selectedTalent.value.name}的当前登录设备已解除`
+    await loadAll()
+    await openTalent(overview.value.talents.find(item => item.id === talentId))
+  } catch (reason) { showError(reason, 'IP登录设备保存失败') }
+  finally { savingTalentDevice.value = false }
 }
 
 async function assignUnassigned(account: MatrixAccount) {
@@ -435,7 +442,7 @@ onMounted(loadAll)
               </td>
               <td><span :class="talent.phone_count ? 'table-title' : 'warning-text'">{{ talent.accounts.find(a => a.phone)?.phone?.masked_number || '待补充' }}</span></td>
               <td><span :class="talent.identity_count ? 'table-title' : 'warning-text'">{{ talent.accounts.find(a => a.identity)?.identity?.masked_name || '待补充' }}</span><span v-if="talent.identity_count" class="table-subtitle success-text">已实名</span></td>
-              <td><span :class="talent.device_count ? 'table-title' : 'muted-text'">{{ talent.device_count ? `${talent.device_count} 台` : '未绑定' }}</span></td>
+              <td><div v-if="talent.device" class="matrix-device-cell"><span class="table-title">{{ talent.device.asset_code }}</span><span class="table-subtitle">{{ talent.device.brand }} {{ talent.device.model }}</span></div><span v-else class="warning-text">未指定设备</span></td>
               <td><span class="login-badge" :class="`tone-${loginTone(talent.login_status)}`"><i />{{ loginText(talent.login_status) }}</span></td>
               <td><button class="button small" @click.stop="openTalent(talent)">查看</button></td>
             </tr></tbody>
@@ -484,8 +491,8 @@ onMounted(loadAll)
 
   <Panel v-else-if="activeTab === 'devices'" title="移动设备台账" :subtitle="`在用 ${devices.filter(item => item.status === 'active').length} 台设备`" flush>
     <div v-if="!devices.length" class="empty-state"><MonitorSmartphone :size="28" /><strong>暂无移动设备</strong></div>
-    <table v-else class="data-table"><thead><tr><th>资产编号</th><th>设备</th><th>系统</th><th>序列号 / IMEI</th><th>保管人</th><th>登录账号</th><th>状态</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="item in devices" :key="item.id"><td class="table-title">{{ item.asset_code }}</td><td>{{ item.brand }} {{ item.model }}</td><td>{{ item.os_name }} {{ item.os_version }}</td><td>{{ item.masked_serial }}<span class="table-subtitle">IMEI {{ item.masked_imei }}</span></td><td>{{ item.custodian || '未分配' }}</td><td>{{ item.active_account_count }}</td><td><span class="status-badge" :class="item.status === 'active' ? 'tone-success' : 'tone-warning'"><i />{{ statusText(item.status) }}</span></td><td><div class="table-actions"><button v-if="canEdit" class="button small" @click="reveal('device', item.id, item.asset_code)"><Eye :size="12" /> 查看完整</button><button v-if="canEdit" class="button small" @click="openEdit('device', item)"><Pencil :size="12" /> 编辑</button><button v-if="canEdit" class="button danger small" @click="archive('device', item.id, item.asset_code)"><Archive :size="12" /> 归档</button></div></td></tr>
+    <table v-else class="data-table"><thead><tr><th>资产编号</th><th>设备</th><th>系统</th><th>序列号 / IMEI</th><th>保管人</th><th>承载IP</th><th>状态</th><th>操作</th></tr></thead><tbody>
+      <tr v-for="item in devices" :key="item.id"><td class="table-title">{{ item.asset_code }}</td><td>{{ item.brand }} {{ item.model }}</td><td>{{ item.os_name }} {{ item.os_version }}</td><td>{{ item.masked_serial }}<span class="table-subtitle">IMEI {{ item.masked_imei }}</span></td><td>{{ item.custodian || '未分配' }}</td><td><span class="device-capacity">{{ item.active_talent_count }} 个IP</span></td><td><span class="status-badge" :class="item.status === 'active' ? 'tone-success' : 'tone-warning'"><i />{{ statusText(item.status) }}</span></td><td><div class="table-actions"><button v-if="canEdit" class="button small" @click="reveal('device', item.id, item.asset_code)"><Eye :size="12" /> 查看完整</button><button v-if="canEdit" class="button small" @click="openEdit('device', item)"><Pencil :size="12" /> 编辑</button><button v-if="canEdit" class="button danger small" @click="archive('device', item.id, item.asset_code)"><Archive :size="12" /> 归档</button></div></td></tr>
     </tbody></table>
   </Panel>
 
@@ -499,20 +506,31 @@ onMounted(loadAll)
   <div v-if="selectedTalent" class="drawer-backdrop" @click.self="selectedTalent = null">
     <aside class="asset-drawer">
       <header><div class="talent-cell"><span class="avatar large">{{ selectedTalent.name.slice(0, 1) }}</span><div><h2>{{ selectedTalent.name }}</h2><p>{{ selectedTalent.code }} · {{ selectedTalent.owner_name }}</p></div></div><button class="icon-button" aria-label="关闭" @click="selectedTalent = null"><X :size="18" /></button></header>
-      <section class="drawer-summary"><div><small>平台账号</small><strong>{{ selectedTalent.platform_count }} / 4</strong></div><div><small>手机号</small><strong>{{ selectedTalent.phone_count }}</strong></div><div><small>实名主体</small><strong>{{ selectedTalent.identity_count }}</strong></div><div><small>移动设备</small><strong>{{ selectedTalent.device_count }}</strong></div></section>
+      <section class="drawer-summary"><div><small>平台账号</small><strong>{{ selectedTalent.platform_count }} / 4</strong></div><div><small>手机号</small><strong>{{ selectedTalent.phone_count }}</strong></div><div><small>实名主体</small><strong>{{ selectedTalent.identity_count }}</strong></div><div><small>当前设备</small><strong class="device-summary-code">{{ selectedTalent.device?.asset_code || '未绑定' }}</strong></div></section>
       <div class="drawer-body">
+        <section class="talent-device-section">
+          <header><div><strong>IP 当前登录设备</strong><span>一个IP只绑定一台设备；同一设备可以承载多个IP</span></div><span class="relation-badge">IP → 1台设备</span></header>
+          <div class="talent-device-control">
+            <select v-model="talentDeviceSelection" class="select">
+              <option value="">暂不指定登录设备</option>
+              <option v-for="item in devices" :key="item.id" :value="item.id">{{ item.asset_code }} · {{ item.brand }} {{ item.model }}</option>
+            </select>
+            <button v-if="canEdit" class="button primary" :disabled="savingTalentDevice || !hasTalentDeviceChanges()" @click="saveTalentDevice"><Check :size="14" /> {{ savingTalentDevice ? '保存中…' : hasTalentDeviceChanges() ? '保存设备绑定' : '设备已保存' }}</button>
+          </div>
+          <div v-if="selectedTalentDevice" class="current-device-card"><MonitorSmartphone :size="20" /><div><strong>{{ selectedTalentDevice.asset_code }}</strong><span>{{ selectedTalentDevice.brand }} {{ selectedTalentDevice.model }} · 保管人：{{ selectedTalentDevice.custodian || '未分配' }}</span></div><b>当前登录位置</b></div>
+          <div v-else class="current-device-empty"><AlertTriangle :size="15" /><span>尚未指定该IP当前在哪台设备上登录</span></div>
+        </section>
         <article v-for="account in selectedTalent.accounts" :key="account.id" class="account-asset-card">
           <div class="account-card-head"><div><PlatformBadge :platform="account.platform" /><strong>{{ account.display_name }}</strong><small>@{{ account.handle }}</small></div><span class="login-badge" :class="`tone-${loginTone(account.login_status)}`"><i />{{ loginText(account.login_status) }}</span></div>
           <section class="binding-section">
-            <header><strong>补全账号资产</strong><span>选择手机号、实名主体和登录设备后，统一保存</span></header>
+            <header><strong>补全账号资料</strong><span>手机号和实名按平台账号分别维护</span></header>
             <div class="binding-grid">
               <label><span>绑定手机号</span><div><select v-model="bindSelection[account.id].phone" class="select"><option value="">暂不绑定手机号</option><option v-for="item in phones" :key="item.id" :value="item.id">{{ item.masked_number }} · {{ item.label }}</option></select></div></label>
               <label><span>绑定实名</span><div><select v-model="bindSelection[account.id].identity" class="select"><option value="">暂不绑定实名主体</option><option v-for="item in identities" :key="item.id" :value="item.id">{{ item.masked_name }} · 尾号{{ item.document_last_four }}</option></select></div></label>
-              <label><span>登录设备</span><div class="device-picker"><select v-model="bindSelection[account.id].deviceCandidate" class="select"><option value="">选择要添加的设备</option><option v-for="item in devices" :key="item.id" :value="item.id" :disabled="bindSelection[account.id].devices.includes(item.id)">{{ item.asset_code }} · {{ item.brand }} {{ item.model }}</option></select><button v-if="canEdit" class="button small" :disabled="!bindSelection[account.id].deviceCandidate" @click="addDraftDevice(account.id)">加入</button></div><div class="bound-devices"><span v-for="deviceId in bindSelection[account.id].devices" :key="deviceId" class="tag">{{ deviceLabel(deviceId) }}<button v-if="canEdit" title="从本次保存中移除" @click="removeDraftDevice(account.id, deviceId)">×</button></span><small v-if="!bindSelection[account.id].devices.length">尚未选择移动设备</small></div></label>
             </div>
             <footer class="completion-actions">
-              <div><strong>{{ hasBindingChanges(account) ? '补全信息尚未保存' : isBindingComplete(account) ? '补全信息已保存' : '仍有信息待补全' }}</strong><small>保存资产关联不需要执行终端在线</small></div>
-              <button v-if="canEdit" class="button primary completion-save" :disabled="savingAccounts[account.id] || !hasBindingChanges(account)" @click="saveAssetCompletion(account)"><Check :size="14" /> {{ savingAccounts[account.id] ? '保存中…' : hasBindingChanges(account) ? '保存补全信息' : isBindingComplete(account) ? '信息已保存' : '请选择后保存' }}</button>
+              <div><strong>{{ hasBindingChanges(account) ? '账号资料尚未保存' : isBindingComplete(account) ? '账号资料已保存' : '仍有资料待补全' }}</strong><small>资料保存不需要执行终端在线</small></div>
+              <button v-if="canEdit" class="button primary completion-save" :disabled="savingAccounts[account.id] || !hasBindingChanges(account)" @click="saveAssetCompletion(account)"><Check :size="14" /> {{ savingAccounts[account.id] ? '保存中…' : hasBindingChanges(account) ? '保存账号资料' : isBindingComplete(account) ? '资料已保存' : '请选择后保存' }}</button>
             </footer>
           </section>
           <section class="login-verification">
@@ -556,11 +574,12 @@ onMounted(loadAll)
 .matrix-tabs { height: 48px; display: flex; align-items: stretch; gap: 28px; margin-bottom: 14px; border-bottom: 1px solid var(--border); }.matrix-tabs button { position: relative; display: flex; align-items: center; gap: 7px; padding: 0 3px; border: 0; color: #8498ab; background: transparent; font-size: 11px; cursor: pointer; }.matrix-tabs button.active { color: #44a3ff; font-weight: 700; }.matrix-tabs button.active::after { content: ''; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: #3195f8; }.matrix-tabs b { min-width: 17px; height: 17px; display: grid; place-items: center; border-radius: 9px; color: white; background: #b9434c; font-size: 8px; }
 .matrix-toolbar { display: flex; gap: 8px; margin-bottom: 10px; }.matrix-toolbar .select { width: 150px; }.matrix-search { position: relative; width: 260px; }.matrix-search svg { position: absolute; z-index: 1; top: 11px; left: 10px; color: #60778c; }.matrix-search .input { padding-left: 31px; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; }.matrix-table-wrap { max-height: 480px; }.matrix-table { min-width: 1100px; }.matrix-table tbody tr { cursor: pointer; }.matrix-table td { height: 64px; padding: 8px 10px; }.talent-cell { display: flex; align-items: center; gap: 9px; }.avatar.large { width: 40px; height: 40px; font-size: 14px; }.platform-account { display: flex; align-items: center; gap: 7px; }.platform-account :deep(.platform-badge span) { display: none; }.platform-account :deep(.platform-badge i) { width: 22px; height: 22px; }.platform-account div { display: grid; gap: 3px; }.platform-account span { max-width: 95px; overflow: hidden; color: #d4e0ea; text-overflow: ellipsis; }.platform-account small { color: var(--success); font-size: 8px; }.missing-cell, .muted-text { color: #50677b; }.warning-text { color: var(--warning); }.success-text { color: var(--success) !important; }
+.matrix-device-cell { display: grid; gap: 4px; min-width: 112px; }.matrix-device-cell .table-title { color: #69b6ff; font-size: 11px; font-weight: 800; }.matrix-device-cell .table-subtitle { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.device-capacity { color: #70b8ff; font-weight: 700; }
 .login-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; }.login-badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .risk-list { padding: 8px 10px 10px; }.risk-card { width: 100%; min-height: 58px; display: flex; align-items: center; gap: 10px; padding: 9px; border: 1px solid rgba(44,78,105,.8); border-radius: 8px; color: inherit; background: rgba(10,29,46,.72); text-align: left; cursor: pointer; }.risk-card + .risk-card { margin-top: 8px; }.risk-card > span { width: 32px; height: 32px; flex: 0 0 32px; display: grid; place-items: center; border-radius: 50%; }.risk-card > span.danger { color: #ff7180; background: rgba(255,94,104,.13); }.risk-card > span.warning { color: var(--warning); background: rgba(245,170,47,.12); }.risk-card > span.info { color: #4caaff; background: rgba(37,131,239,.12); }.risk-card div { min-width: 0; flex: 1; display: grid; gap: 4px; }.risk-card strong { color: #edf4fb; font-size: 10px; }.risk-card small { overflow: hidden; color: #758a9d; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }.risk-card b { color: #668098; font-size: 17px; }.risk-all { width: 100%; height: 38px; margin-top: 8px; border: 0; border-top: 1px solid var(--border-soft); color: #3d9df8; background: transparent; font-size: 10px; cursor: pointer; }.risk-empty { min-height: 190px; display: grid; place-content: center; justify-items: center; gap: 8px; color: #61778b; font-size: 10px; }
 .unassigned-panel { margin-top: 12px; }.compact-select { width: 230px; }
 .risk-page-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }.risk-table-list, .suggestion-list { padding: 8px 12px; }.risk-table-list article, .suggestion-list article { min-height: 62px; display: flex; align-items: center; gap: 11px; padding: 10px 4px; border-bottom: 1px solid var(--border-soft); }.risk-table-list article > span { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; }.risk-table-list article > span.danger { color: var(--danger); background: rgba(255,94,104,.12); }.risk-table-list article > span.warning { color: var(--warning); background: rgba(245,170,47,.12); }.risk-table-list article > span.info { color: #4caaff; background: rgba(37,131,239,.12); }.risk-table-list article div, .suggestion-list article > div:first-child { min-width: 0; flex: 1; display: grid; gap: 5px; }.risk-table-list strong, .suggestion-list strong { color: #edf4fb; font-size: 11px; }.risk-table-list small, .suggestion-list small { color: #71869a; font-size: 9px; }
-.drawer-backdrop { position: fixed; z-index: 45; inset: 0; display: flex; justify-content: flex-end; background: rgba(1,7,12,.58); backdrop-filter: blur(2px); }.asset-drawer { width: min(760px, 72vw); height: 100%; display: grid; grid-template-rows: 70px auto minmax(0,1fr); border-left: 1px solid #28506f; background: #081724; box-shadow: -24px 0 70px rgba(0,0,0,.42); }.asset-drawer > header { display: flex; align-items: center; justify-content: space-between; padding: 0 18px; border-bottom: 1px solid var(--border); }.asset-drawer h2 { margin: 0; font-size: 16px; }.asset-drawer header p { margin: 4px 0 0; color: var(--muted); font-size: 9px; }.drawer-summary { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; padding: 12px 18px; border-bottom: 1px solid var(--border); }.drawer-summary div { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: rgba(17,39,61,.65); }.drawer-summary small { color: #71879b; font-size: 9px; }.drawer-summary strong { font-size: 16px; }.drawer-body { overflow: auto; padding: 14px 18px 24px; }.account-asset-card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(145deg, #0d2236, #091b2c); }.account-asset-card + .account-asset-card { margin-top: 10px; }.account-card-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid var(--border-soft); }.account-card-head > div { display: flex; align-items: center; gap: 8px; }.account-card-head strong { font-size: 11px; }.account-card-head small { color: #6d8295; font-size: 9px; }.observed-login { display: grid; grid-template-columns: 90px minmax(100px,1fr) minmax(120px,1fr) auto; align-items: center; gap: 8px; padding: 11px 0; color: #73899d; font-size: 9px; }.observed-login strong { color: #dce7f0; font-size: 10px; }.review-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; margin: -3px 0 10px; padding: 8px; border-radius: 7px; background: rgba(245,170,47,.06); }.review-actions span { margin-right: auto; color: var(--warning); font-size: 9px; }.binding-grid { display: grid; gap: 10px; }.binding-grid label { display: grid; grid-template-columns: 90px minmax(0,1fr); align-items: center; gap: 8px; color: #7f94a7; font-size: 9px; }.binding-grid label > div { display: flex; align-items: center; gap: 6px; }.binding-grid .select { min-height: 32px; }.bound-devices { grid-column: 2; flex-wrap: wrap; }.bound-devices .tag { gap: 5px; }.bound-devices .tag button { border: 0; color: #8fa3b5; background: transparent; cursor: pointer; }
+.drawer-backdrop { position: fixed; z-index: 45; inset: 0; display: flex; justify-content: flex-end; background: rgba(1,7,12,.58); backdrop-filter: blur(2px); }.asset-drawer { width: min(760px, 72vw); height: 100%; display: grid; grid-template-rows: 70px auto minmax(0,1fr); border-left: 1px solid #28506f; background: #081724; box-shadow: -24px 0 70px rgba(0,0,0,.42); }.asset-drawer > header { display: flex; align-items: center; justify-content: space-between; padding: 0 18px; border-bottom: 1px solid var(--border); }.asset-drawer h2 { margin: 0; font-size: 16px; }.asset-drawer header p { margin: 4px 0 0; color: var(--muted); font-size: 9px; }.drawer-summary { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; padding: 12px 18px; border-bottom: 1px solid var(--border); }.drawer-summary div { min-width: 0; display: grid; gap: 4px; padding: 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: rgba(17,39,61,.65); }.drawer-summary small { color: #71879b; font-size: 9px; }.drawer-summary strong { font-size: 16px; }.drawer-summary .device-summary-code { overflow: hidden; color: #75baff; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }.drawer-body { overflow: auto; padding: 14px 18px 24px; }.talent-device-section { padding: 14px; border: 1px solid rgba(69,158,244,.42); border-radius: 10px; background: linear-gradient(145deg, rgba(18,57,87,.88), rgba(9,31,49,.92)); }.talent-device-section > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }.talent-device-section > header > div { display: grid; gap: 5px; }.talent-device-section > header strong { color: #edf6fd; font-size: 12px; }.talent-device-section > header span { color: #7f96aa; font-size: 9px; }.talent-device-section .relation-badge { flex: 0 0 auto; padding: 5px 8px; border: 1px solid rgba(66,165,255,.35); border-radius: 12px; color: #68b6ff; background: rgba(35,131,222,.12); font-weight: 700; }.talent-device-control { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }.current-device-card { display: flex; align-items: center; gap: 10px; margin-top: 11px; padding: 10px; border: 1px solid rgba(47,216,139,.22); border-radius: 8px; color: #43d895; background: rgba(32,177,112,.07); }.current-device-card > div { min-width: 0; flex: 1; display: grid; gap: 4px; }.current-device-card strong { color: #eff8ff; font-size: 11px; }.current-device-card span { overflow: hidden; color: #7f96a9; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }.current-device-card b { color: #55dda0; font-size: 9px; }.current-device-empty { display: flex; align-items: center; gap: 7px; margin-top: 10px; color: var(--warning); font-size: 9px; }.account-asset-card { padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(145deg, #0d2236, #091b2c); }.talent-device-section + .account-asset-card, .account-asset-card + .account-asset-card { margin-top: 10px; }.account-card-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid var(--border-soft); }.account-card-head > div { display: flex; align-items: center; gap: 8px; }.account-card-head strong { font-size: 11px; }.account-card-head small { color: #6d8295; font-size: 9px; }.observed-login { display: grid; grid-template-columns: 90px minmax(100px,1fr) minmax(120px,1fr) auto; align-items: center; gap: 8px; padding: 11px 0; color: #73899d; font-size: 9px; }.observed-login strong { color: #dce7f0; font-size: 10px; }.review-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; margin: -3px 0 10px; padding: 8px; border-radius: 7px; background: rgba(245,170,47,.06); }.review-actions span { margin-right: auto; color: var(--warning); font-size: 9px; }.binding-grid { display: grid; gap: 10px; }.binding-grid label { display: grid; grid-template-columns: 90px minmax(0,1fr); align-items: center; gap: 8px; color: #7f94a7; font-size: 9px; }.binding-grid label > div { display: flex; align-items: center; gap: 6px; }.binding-grid .select { min-height: 32px; }
 .binding-section { margin-top: 12px; padding: 12px; border: 1px solid rgba(49,149,248,.25); border-radius: 9px; background: rgba(18,51,79,.32); }.binding-section > header, .login-verification > header { display: flex; align-items: baseline; gap: 9px; margin-bottom: 11px; }.binding-section > header strong, .login-verification > header strong { color: #e8f2fa; font-size: 11px; }.binding-section > header span, .login-verification > header span { color: #6e8498; font-size: 9px; }.binding-grid .select { width: 100%; }.device-picker { min-width: 0; }.device-picker .select { flex: 1; min-width: 0; }.completion-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--border-soft); }.completion-actions > div { display: grid; gap: 4px; }.completion-actions strong { color: #dce8f2; font-size: 10px; }.completion-actions small { color: #6c8295; font-size: 9px; }.completion-save { min-width: 132px; justify-content: center; }.login-verification { margin-top: 12px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 9px; background: rgba(6,23,37,.5); }.login-verification .observed-login { padding: 0; }.executor-note { display: flex; align-items: center; gap: 6px; margin: 9px 0 0; padding-top: 9px; border-top: 1px solid var(--border-soft); color: #70879b; font-size: 9px; }.executor-note.online { color: var(--success); }.executor-note.offline { color: var(--warning); }.login-verification .button:disabled { cursor: not-allowed; opacity: .48; }
 .asset-form-modal { width: min(680px, 100%); }.import-modal { width: min(720px, 100%); }.import-body { display: grid; gap: 14px; }.import-guide { display: flex; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 9px; background: #0c2235; }.import-guide > svg { color: #50a8fa; }.import-guide div { flex: 1; }.import-guide strong { font-size: 11px; }.import-guide p { margin: 5px 0 0; color: #71879b; font-size: 9px; line-height: 1.55; }.file-drop { min-height: 74px; display: grid; place-items: center; padding: 12px; border: 1px dashed #32658d; border-radius: 9px; color: #8fa4b6; background: rgba(27,75,111,.12); font-size: 10px; cursor: pointer; }.file-drop input { display: none; }.import-result { padding: 11px; border: 1px solid var(--border); border-radius: 8px; background: #081825; }.import-result strong { font-size: 11px; }.import-result p, .import-result li { color: #e78b91; font-size: 9px; }.import-result ul { max-height: 130px; overflow: auto; margin: 8px 0 0; padding-left: 18px; }.reveal-modal { width: min(480px,100%); }.reveal-row { display: grid; grid-template-columns: 110px 1fr; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--border-soft); }.reveal-row span { color: #73899d; font-size: 10px; }.reveal-row strong { color: #f4f8fc; font-size: 11px; word-break: break-all; }
 @media (max-width: 1500px) { .matrix-stats { grid-template-columns: repeat(3,1fr); }.overview-grid { grid-template-columns: minmax(0,1fr) 280px; } }

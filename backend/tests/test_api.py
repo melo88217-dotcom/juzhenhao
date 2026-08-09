@@ -25,7 +25,7 @@ from app import database  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 from app import main as main_module  # noqa: E402
-from app.models import Asset, AuditLog, ExecutorCommand, ExecutorNode, IdentityAsset, JobStatus, MobileDevice, PhoneAsset, PlatformAccount, PublishJob, PublishTask, TalentAccountBinding, TalentProfile, Video, utc_now  # noqa: E402
+from app.models import AccountDeviceBinding, Asset, AuditLog, ExecutorCommand, ExecutorNode, IdentityAsset, JobStatus, MobileDevice, PhoneAsset, PlatformAccount, PublishJob, PublishTask, TalentAccountBinding, TalentDeviceBinding, TalentProfile, Video, utc_now  # noqa: E402
 from app.services import task_queue  # noqa: E402
 
 
@@ -1747,6 +1747,7 @@ def test_matrix_assets_encrypt_sensitive_fields_and_build_overview() -> None:
         assert matrix["accounts"][0]["phone"]["masked_number"].endswith("6201")
         assert matrix["accounts"][0]["identity"]["masked_name"] != "测试姓名"
         assert matrix["device_count"] == 1
+        assert matrix["device"]["asset_code"] == f"MOB-{suffix}"
         history = client.get(f"/api/matrix-assets/accounts/{account['id']}/binding-history", headers=headers)
         assert history.status_code == 200, history.text
         assert {item["kind"] for item in history.json()["items"]} == {"phone", "identity", "device"}
@@ -1805,19 +1806,35 @@ def test_matrix_asset_completion_saves_while_executor_is_offline() -> None:
             headers=headers,
             json={"asset_code": f"OFFLINE-MOB-{suffix}", "brand": "Apple", "model": "iPhone", "custodian": "测试负责人"},
         ).json()
+        talent = client.post(
+            "/api/matrix-assets/talents",
+            headers=headers,
+            json={"code": f"OFFLINE-IP-{suffix}", "name": f"离线保存IP{suffix}", "owner_name": "测试负责人"},
+        ).json()
+        assert client.post(
+            f"/api/matrix-assets/accounts/{account.json()['id']}/talent/{talent['id']}",
+            headers=headers,
+        ).status_code == 204
 
         saved = client.put(
             f"/api/matrix-assets/accounts/{account.json()['id']}/assets",
             headers=headers,
-            json={"phone_id": phone["id"], "identity_id": identity["id"], "device_ids": [device["id"]]},
+            json={"phone_id": phone["id"], "identity_id": identity["id"]},
         )
         assert saved.status_code == 204, saved.text
+        assigned = client.put(
+            f"/api/matrix-assets/talents/{talent['id']}/device",
+            headers=headers,
+            json={"device_id": device["id"]},
+        )
+        assert assigned.status_code == 204, assigned.text
 
         overview = client.get("/api/matrix-assets/overview", headers=headers).json()
-        completed = next(item for item in overview["unassigned_accounts"] if item["id"] == account.json()["id"])
+        completed_talent = next(item for item in overview["talents"] if item["id"] == talent["id"])
+        completed = completed_talent["accounts"][0]
         assert completed["phone"]["id"] == phone["id"]
         assert completed["identity"]["id"] == identity["id"]
-        assert [item["id"] for item in completed["devices"]] == [device["id"]]
+        assert completed_talent["device"]["id"] == device["id"]
         assert completed["executor_status"] == "offline"
         assert client.post(f"/api/matrix-assets/accounts/{account.json()['id']}/inspect-login", headers=headers).status_code == 409
 
@@ -1826,6 +1843,103 @@ def test_matrix_asset_completion_saves_while_executor_is_offline() -> None:
             AuditLog.action == "matrix.account.assets.save",
             AuditLog.resource_id == account.json()["id"],
         ))
+
+
+def test_one_ip_has_one_current_device_and_device_can_host_multiple_ips() -> None:
+    suffix = uuid4().hex[:8]
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        talents = [
+            client.post(
+                "/api/matrix-assets/talents",
+                headers=headers,
+                json={"code": f"DEVICE-IP-{index}-{suffix}", "name": f"设备关系IP{index}-{suffix}"},
+            ).json()
+            for index in (1, 2)
+        ]
+        devices = [
+            client.post(
+                "/api/matrix-assets/devices",
+                headers=headers,
+                json={"asset_code": f"REL-MOB-{index}-{suffix}", "brand": "Apple", "model": f"iPhone {index}"},
+            ).json()
+            for index in (1, 2)
+        ]
+
+        for talent in talents:
+            assigned = client.put(
+                f"/api/matrix-assets/talents/{talent['id']}/device",
+                headers=headers,
+                json={"device_id": devices[0]["id"]},
+            )
+            assert assigned.status_code == 204, assigned.text
+
+        shared_device = next(
+            item for item in client.get("/api/matrix-assets/devices", headers=headers).json()
+            if item["id"] == devices[0]["id"]
+        )
+        assert shared_device["active_talent_count"] == 2
+
+        replaced = client.put(
+            f"/api/matrix-assets/talents/{talents[0]['id']}/device",
+            headers=headers,
+            json={"device_id": devices[1]["id"]},
+        )
+        assert replaced.status_code == 204, replaced.text
+        overview = client.get("/api/matrix-assets/overview", headers=headers).json()
+        matrix = {item["id"]: item for item in overview["talents"]}
+        assert matrix[talents[0]["id"]]["device"]["id"] == devices[1]["id"]
+        assert matrix[talents[1]["id"]]["device"]["id"] == devices[0]["id"]
+
+    with SessionLocal() as db:
+        bindings = list(db.scalars(select(TalentDeviceBinding).where(
+            TalentDeviceBinding.talent_id.in_([item["id"] for item in talents])
+        )))
+        assert len(bindings) == 2
+        assert len({item.talent_id for item in bindings}) == 2
+        assert db.scalar(select(AuditLog).where(
+            AuditLog.action == "matrix.talent.device.assign",
+            AuditLog.resource_id == talents[0]["id"],
+        ))
+
+
+def test_matrix_device_backfill_promotes_latest_account_binding() -> None:
+    suffix = uuid4().hex[:8]
+    with TestClient(app):
+        with SessionLocal() as db:
+            talent = TalentProfile(code=f"BACKFILL-{suffix}", name=f"回填IP{suffix}")
+            account = PlatformAccount(
+                platform="douyin",
+                handle=f"backfill-{suffix}",
+                display_name=f"回填账号{suffix}",
+            )
+            older_device = MobileDevice(asset_code=f"BACKFILL-OLD-{suffix}")
+            latest_device = MobileDevice(asset_code=f"BACKFILL-NEW-{suffix}")
+            db.add_all([talent, account, older_device, latest_device])
+            db.flush()
+            db.add(TalentAccountBinding(account_id=account.id, talent_id=talent.id))
+            db.add_all([
+                AccountDeviceBinding(
+                    account_id=account.id,
+                    device_id=older_device.id,
+                    last_seen_at=utc_now() - timedelta(days=1),
+                ),
+                AccountDeviceBinding(
+                    account_id=account.id,
+                    device_id=latest_device.id,
+                    last_seen_at=utc_now(),
+                ),
+            ])
+            db.commit()
+            talent_id = talent.id
+            latest_device_id = latest_device.id
+
+        database.ensure_schema_compatibility(database.engine)
+
+        with SessionLocal() as db:
+            promoted = db.get(TalentDeviceBinding, talent_id)
+            assert promoted
+            assert promoted.device_id == latest_device_id
 
 
 def test_matrix_asset_suggestions_require_human_confirmation() -> None:

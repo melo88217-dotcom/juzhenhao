@@ -230,6 +230,7 @@ export interface MobileDeviceAsset {
   note: string
   archived_at: string | null
   active_account_count: number
+  active_talent_count: number
   created_at: string
   updated_at: string
 }
@@ -258,6 +259,7 @@ export interface TalentMatrix extends TalentAsset {
   login_status: MatrixLoginStatus
   phone_count: number
   identity_count: number
+  device: MobileDeviceAsset | null
   device_count: number
 }
 

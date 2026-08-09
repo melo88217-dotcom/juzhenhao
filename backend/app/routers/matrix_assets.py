@@ -16,6 +16,7 @@ from ..audit import write_audit
 from ..auth import get_current_user, require_roles
 from ..database import get_db
 from ..matrix_schemas import (
+    AssignTalentDeviceIn,
     BindAssetIn,
     AccountBindingHistory,
     BindingHistoryItem,
@@ -55,6 +56,7 @@ from ..models import (
     Role,
     TalentAccountBinding,
     TalentAccountSuggestion,
+    TalentDeviceBinding,
     TalentProfile,
     User,
     WebLoginObservation,
@@ -62,6 +64,7 @@ from ..models import (
 )
 from ..services.executor_status import is_executor_online
 from ..services.matrix_assets import (
+    assign_talent_device,
     bind_account_to_talent,
     build_overview,
     device_out,
@@ -191,11 +194,48 @@ def archive_talent(
     talent = db.get(TalentProfile, talent_id)
     if not talent:
         raise _not_found("达人")
+    assign_talent_device(db, talent_id=talent.id, device_id=None, user=user)
     talent.status = "archived"
     write_audit(db, user=user, action="matrix.talent.archive", resource_type="talent", resource_id=talent.id, request=request)
     db.commit()
     db.refresh(talent)
     return talent
+
+
+@router.put("/talents/{talent_id}/device", status_code=204)
+def assign_current_talent_device(
+    talent_id: str,
+    payload: AssignTalentDeviceIn,
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+    user: Annotated[User, Depends(require_roles(*EDITOR_ROLES))],
+) -> None:
+    talent = db.get(TalentProfile, talent_id)
+    if not talent or talent.status != "active":
+        raise _not_found("达人")
+    device = db.get(MobileDevice, payload.device_id) if payload.device_id else None
+    if payload.device_id and (not device or device.archived_at):
+        raise _not_found("移动设备")
+    previous_device_id = assign_talent_device(
+        db,
+        talent_id=talent.id,
+        device_id=device.id if device else None,
+        user=user,
+    )
+    previous_device = db.get(MobileDevice, previous_device_id) if previous_device_id else None
+    write_audit(
+        db,
+        user=user,
+        action="matrix.talent.device.assign",
+        resource_type="talent",
+        resource_id=talent.id,
+        detail={
+            "previous_device_asset_code": previous_device.asset_code if previous_device else None,
+            "device_asset_code": device.asset_code if device else None,
+        },
+        request=request,
+    )
+    db.commit()
 
 
 @router.get("/phones", response_model=list[PhoneOut])
@@ -456,6 +496,13 @@ def archive_device(
         raise _not_found("移动设备")
     device.status = "archived"
     device.archived_at = utc_now()
+    talent_ids = list(db.scalars(
+        select(TalentDeviceBinding.talent_id).where(
+            TalentDeviceBinding.device_id == device.id
+        )
+    ))
+    for talent_id in talent_ids:
+        assign_talent_device(db, talent_id=talent_id, device_id=None, user=user)
     for binding in db.scalars(select(AccountDeviceBinding).where(AccountDeviceBinding.device_id == device.id, AccountDeviceBinding.active.is_(True))):
         binding.active = False
         binding.unbound_at = utc_now()
@@ -528,6 +575,14 @@ def unbind_talent(
 ) -> None:
     binding = db.get(TalentAccountBinding, account_id)
     if binding:
+        now = utc_now()
+        for device_binding in db.scalars(select(AccountDeviceBinding).where(
+            AccountDeviceBinding.account_id == account_id,
+            AccountDeviceBinding.active.is_(True),
+        )):
+            device_binding.active = False
+            device_binding.unbound_at = now
+            device_binding.changed_by = user.id
         db.delete(binding)
         write_audit(db, user=user, action="matrix.account.talent.unbind", resource_type="account", resource_id=account_id, request=request)
         db.commit()
@@ -541,7 +596,11 @@ def complete_account_assets(
     db: Annotated[Session, Depends(get_db)],
     user: Annotated[User, Depends(require_roles(*EDITOR_ROLES))],
 ) -> None:
-    """Replace an account's asset bindings atomically; no executor is required."""
+    """Replace phone/identity bindings atomically; no executor is required.
+
+    device_ids is accepted only for compatibility and is promoted to the
+    account's IP-level current device.
+    """
     _ensure_account(db, account_id)
 
     phone = db.get(PhoneAsset, payload.phone_id) if payload.phone_id else None
@@ -551,12 +610,8 @@ def complete_account_assets(
     if payload.identity_id and (not identity or identity.archived_at):
         raise _not_found("实名主体")
 
-    target_device_ids = set(payload.device_ids)
-    target_devices = {
-        item.id: item
-        for item in db.scalars(select(MobileDevice).where(MobileDevice.id.in_(target_device_ids)))
-    } if target_device_ids else {}
-    if len(target_devices) != len(target_device_ids) or any(item.archived_at for item in target_devices.values()):
+    target_device = db.get(MobileDevice, payload.device_ids[0]) if payload.device_ids else None
+    if payload.device_ids and (not target_device or target_device.archived_at):
         raise _not_found("移动设备")
 
     now = utc_now()
@@ -576,24 +631,16 @@ def complete_account_assets(
     if payload.identity_id and (not current_identity or current_identity.identity_id != payload.identity_id):
         db.add(AccountIdentityBinding(account_id=account_id, identity_id=payload.identity_id, changed_by=user.id))
 
-    device_bindings = {
-        item.device_id: item
-        for item in db.scalars(select(AccountDeviceBinding).where(AccountDeviceBinding.account_id == account_id))
-    }
-    for device_id, binding in device_bindings.items():
-        if binding.active and device_id not in target_device_ids:
-            binding.active = False
-            binding.unbound_at = now
-            binding.changed_by = user.id
-    for device_id in target_device_ids:
-        binding = device_bindings.get(device_id)
-        if binding:
-            binding.active = True
-            binding.last_seen_at = now
-            binding.unbound_at = None
-            binding.changed_by = user.id
-        else:
-            db.add(AccountDeviceBinding(account_id=account_id, device_id=device_id, changed_by=user.id))
+    if target_device:
+        talent_binding = db.get(TalentAccountBinding, account_id)
+        if not talent_binding:
+            raise HTTPException(status_code=409, detail="账号尚未归属IP，请先确认账号归属后再设置登录设备")
+        assign_talent_device(
+            db,
+            talent_id=talent_binding.talent_id,
+            device_id=target_device.id,
+            user=user,
+        )
 
     write_audit(
         db,
@@ -604,7 +651,7 @@ def complete_account_assets(
         detail={
             "phone_last_four": phone.last_four if phone else None,
             "identity_document_last_four": identity.document_last_four if identity else None,
-            "device_asset_codes": sorted(item.asset_code for item in target_devices.values()),
+            "device_asset_code": target_device.asset_code if target_device else None,
         },
         request=request,
     )
@@ -697,18 +744,30 @@ def bind_device(
     device = db.get(MobileDevice, payload.asset_id)
     if not device or device.archived_at:
         raise _not_found("移动设备")
-    binding = db.scalar(select(AccountDeviceBinding).where(
-        AccountDeviceBinding.account_id == account_id,
-        AccountDeviceBinding.device_id == device.id,
-    ))
-    if binding:
-        binding.active = True
-        binding.last_seen_at = utc_now()
-        binding.unbound_at = None
-        binding.changed_by = user.id
-    else:
-        db.add(AccountDeviceBinding(account_id=account_id, device_id=device.id, changed_by=user.id))
-    write_audit(db, user=user, action="matrix.account.device.bind", resource_type="account", resource_id=account_id, detail={"device_id": device.id, "asset_code": device.asset_code}, request=request)
+    talent_binding = db.get(TalentAccountBinding, account_id)
+    if not talent_binding:
+        raise HTTPException(status_code=409, detail="账号尚未归属IP，请先确认账号归属后再设置登录设备")
+    previous_device_id = assign_talent_device(
+        db,
+        talent_id=talent_binding.talent_id,
+        device_id=device.id,
+        user=user,
+    )
+    write_audit(
+        db,
+        user=user,
+        action="matrix.talent.device.assign",
+        resource_type="talent",
+        resource_id=talent_binding.talent_id,
+        detail={
+            "source": "legacy_account_endpoint",
+            "account_id": account_id,
+            "previous_device_id": previous_device_id,
+            "device_id": device.id,
+            "asset_code": device.asset_code,
+        },
+        request=request,
+    )
     db.commit()
 
 
@@ -720,16 +779,29 @@ def unbind_device(
     db: Annotated[Session, Depends(get_db)],
     user: Annotated[User, Depends(require_roles(*EDITOR_ROLES))],
 ) -> None:
-    binding = db.scalar(select(AccountDeviceBinding).where(
-        AccountDeviceBinding.account_id == account_id,
-        AccountDeviceBinding.device_id == device_id,
-        AccountDeviceBinding.active.is_(True),
-    ))
-    if binding:
-        binding.active = False
-        binding.unbound_at = utc_now()
-        binding.changed_by = user.id
-        write_audit(db, user=user, action="matrix.account.device.unbind", resource_type="account", resource_id=account_id, detail={"device_id": device_id}, request=request)
+    talent_binding = db.get(TalentAccountBinding, account_id)
+    current = db.get(TalentDeviceBinding, talent_binding.talent_id) if talent_binding else None
+    if current and current.device_id == device_id:
+        assign_talent_device(
+            db,
+            talent_id=current.talent_id,
+            device_id=None,
+            user=user,
+        )
+        write_audit(
+            db,
+            user=user,
+            action="matrix.talent.device.assign",
+            resource_type="talent",
+            resource_id=current.talent_id,
+            detail={
+                "source": "legacy_account_endpoint",
+                "account_id": account_id,
+                "previous_device_id": device_id,
+                "device_id": None,
+            },
+            request=request,
+        )
         db.commit()
 
 
@@ -952,6 +1024,7 @@ def _parse_workbook(db: Session, content: bytes) -> tuple[dict, list[dict], dict
     phone_hashes: set[str] = set()
     document_hashes: set[str] = set()
     device_codes: set[str] = set()
+    talent_device_codes: dict[str, str] = {}
 
     for sheet_name, headers in IMPORT_HEADERS.items():
         if sheet_name not in workbook.sheetnames:
@@ -1029,12 +1102,23 @@ def _parse_workbook(db: Session, content: bytes) -> tuple[dict, list[dict], dict
                     account = db.scalar(select(PlatformAccount).where(PlatformAccount.platform == platform, PlatformAccount.handle == handle))
                     if not account:
                         raise ValueError("找不到对应的平台账号")
+                    talent_code = _text(cells["达人编号"])
+                    linked_device_codes = _split_values(cells["设备资产编号"])
+                    if len(linked_device_codes) > 1:
+                        raise ValueError("每个IP只能指定一台当前登录设备")
+                    if linked_device_codes and not talent_code:
+                        raise ValueError("指定登录设备前必须填写达人编号")
+                    if linked_device_codes:
+                        previous_code = talent_device_codes.get(talent_code)
+                        if previous_code and previous_code != linked_device_codes[0]:
+                            raise ValueError("同一IP在导入文件中不能指定不同登录设备")
+                        talent_device_codes[talent_code] = linked_device_codes[0]
                     payload["links"].append({
                         "account_id": account.id,
-                        "talent_code": _text(cells["达人编号"]),
+                        "talent_code": talent_code,
                         "phone": _text(cells["手机号"]),
                         "document_number": _text(cells["证件号码"]),
-                        "device_codes": _split_values(cells["设备资产编号"]),
+                        "device_codes": linked_device_codes,
                     })
             except Exception as exc:
                 errors.append({"sheet": sheet_name, "row": row_number, "message": str(exc).splitlines()[0]})
@@ -1179,10 +1263,15 @@ def commit_import(
                         current_identity.active = False
                         current_identity.unbound_at = utc_now()
                     db.add(AccountIdentityBinding(account_id=account_id, identity_id=identity.id, changed_by=user.id))
-            for code in link.get("device_codes", []):
-                device = device_map.get(code)
-                if device and not db.scalar(select(AccountDeviceBinding.id).where(AccountDeviceBinding.account_id == account_id, AccountDeviceBinding.device_id == device.id)):
-                    db.add(AccountDeviceBinding(account_id=account_id, device_id=device.id, changed_by=user.id))
+            if talent and link.get("device_codes"):
+                device = device_map.get(link["device_codes"][0])
+                if device:
+                    assign_talent_device(
+                        db,
+                        talent_id=talent.id,
+                        device_id=device.id,
+                        user=user,
+                    )
         batch.status = "committed"
         batch.committed_at = utc_now()
         write_audit(db, user=user, action="matrix.import.commit", resource_type="matrix_import", resource_id=batch.id, detail=batch.summary, request=request)
