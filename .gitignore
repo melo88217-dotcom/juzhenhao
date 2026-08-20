@@ -20,6 +20,7 @@ backend/data/
 backend/backend/data/
 **/data/*.db
 storage/
+local-data/
 executor/profiles/
 executor/logs/
 *.log

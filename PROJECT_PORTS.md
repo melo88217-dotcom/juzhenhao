@@ -14,8 +14,8 @@ This file is managed by Local Project Launcher.
 
 ## Local Paths
 
-- Media root: D:/DevMedia/juzhenhao
-- Obsidian test vault: D:/DevObsidian/juzhenhao-test-vault
+- Media root: C:/codex/codex/juzhenhao/local-data/media
+- Obsidian test vault: C:/codex/codex/juzhenhao/local-data/obsidian
 
 ## Commands
 
