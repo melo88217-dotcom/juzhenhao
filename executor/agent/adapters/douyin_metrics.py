@@ -10,12 +10,14 @@ def _value_after_label(text: str, label: str) -> int | None:
 
 
 def parse_douyin_home_text(text: str) -> dict[str, Any]:
-    overview = text.split("数据总览", 1)[1] if "数据总览" in text else ""
+    overview_anchor = next((anchor for anchor in ("账号总览", "数据总览") if anchor in text), "")
+    overview = text.split(overview_anchor, 1)[1] if overview_anchor else ""
+    profile = text.split(overview_anchor, 1)[0] if overview_anchor else text
     plays_match = re.search(r"近7日.*?播放量\s*\n\s*播放量\s*\n\s*([\d,.万亿]+)", overview, re.S)
     metrics = {
-        "followers": _value_after_label(text.split("数据总览", 1)[0], "粉丝"),
+        "followers": _value_after_label(profile, "粉丝"),
         "plays": parse_metric_number(plays_match.group(1)) if plays_match else None,
-        "likes": _value_after_label(text.split("数据总览", 1)[0], "获赞"),
+        "likes": _value_after_label(profile, "获赞"),
         "comments": _value_after_label(overview, "作品评论"),
         "published_count": None,
     }

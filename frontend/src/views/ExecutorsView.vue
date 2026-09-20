@@ -76,7 +76,7 @@ async function removeExecutor(node: Executor) {
     await load()
   } catch (reason) { error.value = reason instanceof Error ? reason.message : '移除失败' }
 }
-const commandNames: Record<string, string> = { open_login: '打开登录', collect_account: '采集账号', prepare_publish: '准备发布' }
+const commandNames: Record<string, string> = { open_login: '打开登录', collect_interactions: '检查消息', collect_account: '历史账号采集', collect_video: '历史视频采集', prepare_publish: '准备发布' }
 const statusNames: Record<string, string> = { queued: '已排队', running: '执行中', waiting_human: '等待人工', completed: '已完成', failed: '失败', cancelled: '已取消' }
 onMounted(async () => { await load(); pollTimer = window.setInterval(load, 8000) })
 onUnmounted(() => { if (pollTimer) window.clearInterval(pollTimer) })
@@ -97,7 +97,7 @@ onUnmounted(() => { if (pollTimer) window.clearInterval(pollTimer) })
     <div v-if="!executors.length" class="empty-state"><MonitorCog :size="32" /><strong>还没有执行终端</strong><span>生成配对码后，在运营电脑安装桌面助手并输入配对码</span></div>
   </section>
   <Panel class="command-panel" title="执行命令" :subtitle="`共 ${commands.length} 条，${commands.filter(item => ['queued', 'running', 'waiting_human'].includes(item.status)).length} 条待处理`" flush>
-    <div v-if="!commands.length" class="empty-state"><MonitorCog :size="28" /><strong>还没有执行命令</strong><span>绑定账号并发起登录、补采或发布后会显示在这里</span></div>
+    <div v-if="!commands.length" class="empty-state"><MonitorCog :size="28" /><strong>还没有执行命令</strong><span>绑定账号并发起登录、消息检查或发布后会显示在这里</span></div>
     <div v-else class="table-wrap"><table class="data-table"><thead><tr><th>任务</th><th>账号</th><th>执行终端</th><th>状态</th><th>说明</th><th>创建时间</th><th>操作</th></tr></thead><tbody><tr v-for="command in commands" :key="command.id"><td><span class="table-title">{{ commandNames[command.kind] || command.kind }}</span><span class="table-subtitle">{{ command.id.slice(0, 8) }}</span></td><td>{{ command.account_name || '—' }}</td><td>{{ command.executor_name || '未分配' }}</td><td><span class="command-status" :class="command.status"><i />{{ statusNames[command.status] || command.status }}</span></td><td class="command-reason">{{ command.error_message || command.requires_human_reason || '—' }}</td><td>{{ formatDate(command.created_at) }}</td><td><div class="table-actions"><button v-if="['queued', 'waiting_human'].includes(command.status)" class="button small" @click="commandAction(command, 'cancel')">取消</button><button v-if="['failed', 'cancelled'].includes(command.status)" class="button small" @click="commandAction(command, 'retry')"><RotateCcw :size="12" /> 重试</button></div></td></tr></tbody></table></div>
   </Panel>
   <Panel class="executor-help" title="执行端安全边界" subtitle="账号登录态不会上传到管理服务器"><div class="help-grid"><div><strong>独立浏览器环境</strong><span>每个账号使用独立 Chrome 用户目录，避免 Cookie 混用。</span></div><div><strong>人工最终确认</strong><span>自动化完成上传和填写，发布按钮始终由运营点击。</span></div><div><strong>异常立即暂停</strong><span>遇到验证码、登录失效、页面变化时回报原因并停止。</span></div></div></Panel>

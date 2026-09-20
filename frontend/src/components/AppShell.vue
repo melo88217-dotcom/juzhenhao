@@ -58,7 +58,7 @@ const currentNav = computed(() => navigation.find((item) => item.path === route.
 const activeCommands = computed(() => commands.value.filter((item) => ['running', 'waiting_human'].includes(item.status)).length)
 const queuedCommands = computed(() => commands.value.filter((item) => item.status === 'queued').length)
 const dataModeText = computed(() => runtime.value?.data_mode === 'demo' ? '演示数据' : runtime.value?.data_mode === 'mixed' ? '混合数据' : '真实数据')
-const scheduleText = computed(() => !schedule.value?.enabled ? '自动同步已关闭' : `每日同步：${schedule.value.times.join('、')}`)
+const scheduleText = computed(() => !schedule.value?.enabled ? '评论/私信监控已关闭' : '评论/私信监控：每 1 小时 + 0–5 分钟错峰')
 
 function hasActiveWork() {
   return commands.value.some((item) => ['queued', 'running', 'waiting_human'].includes(item.status))
@@ -145,6 +145,12 @@ function handleStatusVisibilityChange() {
   void refreshAllStatus()
 }
 
+function confirmLogout() {
+  userOpen.value = false
+  if (!window.confirm('确定退出当前管理账号吗？后台私信监控会继续运行。')) return
+  logout()
+}
+
 onMounted(() => {
   document.addEventListener('visibilitychange', handleStatusVisibilityChange)
   void refreshAllStatus()
@@ -196,6 +202,10 @@ onUnmounted(() => {
             <Bell :size="18" />
             <span v-if="interactionSummary.unread">{{ interactionSummary.unread > 99 ? '99+' : interactionSummary.unread }}</span>
           </RouterLink>
+          <button class="logout-button" title="退出当前管理账号，后台监控继续运行" @click="confirmLogout">
+            <LogOut :size="15" />
+            <span>退出登录</span>
+          </button>
           <div class="user-menu">
             <button class="user-trigger" @click="userOpen = !userOpen">
               <span class="user-avatar">{{ user?.display_name?.slice(0, 1) || '致' }}</span>
@@ -204,7 +214,7 @@ onUnmounted(() => {
             </button>
             <div v-if="userOpen" class="user-popover">
               <div><CircleUserRound :size="16" /> {{ user?.username }}</div>
-              <button @click="logout"><LogOut :size="15" /> 退出登录</button>
+              <button @click="confirmLogout"><LogOut :size="15" /> 退出登录</button>
             </div>
           </div>
         </div>

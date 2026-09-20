@@ -33,6 +33,17 @@ npm run dev:safe
 - 管理台：<http://127.0.0.1:3106>
 - API 文档：<http://127.0.0.1:8106/docs>
 
+## 单机独立安装版
+
+可生成包含管理页面、FastAPI、SQLite、本机执行终端和 Chromium 的 Windows 安装包。安装后的电脑不依赖开发电脑，也不需要预装 Python、Node.js 或 Docker：
+
+```powershell
+npm install
+npm run package:win
+```
+
+安装包生成到 `release/致雅传媒矩阵管理平台-1.2.0-激活直达版-Setup.exe`，安装向导支持选择目标文件夹。机器码激活成功后，软件会自动建立本机管理会话并直接进入仪表盘，不需要手动输入账号密码。安装、小红书私信和激活码签发方式见 [单机独立版安装说明](docs/windows-standalone-installer.md)与[机器码激活说明](docs/license-activation.md)。
+
 ## 执行端
 
 正式使用推荐构建独立 exe，运营电脑不需要复制完整项目：

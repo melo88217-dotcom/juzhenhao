@@ -166,6 +166,18 @@ class InteractionSeenItem(Base):
     )
 
 
+class InteractionConversationCursor(Base):
+    __tablename__ = "interaction_conversation_cursors"
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("platform_accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    conversation_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    latest_marker: Mapped[str] = mapped_column(String(200))
+    latest_message_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+
+
 class AccountArchive(Base):
     __tablename__ = "account_archives"
 

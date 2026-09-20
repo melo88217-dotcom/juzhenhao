@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 
-from .base import BasePlatformAdapter, PlatformSpec
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from .base import BasePlatformAdapter, PageDiagnosticError, PlatformSpec
 from .douyin_metrics import parse_douyin_home_text
 from .douyin_videos import parse_douyin_work_list
 from .douyin_comments import normalize_douyin_comments, select_recent_douyin_items
@@ -13,7 +15,7 @@ class DouyinAdapter(BasePlatformAdapter):
         name="抖音",
         publish_url="https://creator.douyin.com/creator-micro/content/upload",
         data_url="https://creator.douyin.com/creator-micro/home",
-        selector_version="douyin-2026.07-home-2",
+        selector_version="douyin-2026.09-home-3",
         combined_publish_text=True,
         title_selectors=("input[placeholder*='标题']", "input[placeholder*='作品标题']"),
         description_selectors=(
@@ -126,7 +128,9 @@ class DouyinAdapter(BasePlatformAdapter):
 
     def _open_published_works(self, page) -> None:
         page.goto(self.published_works_url, wait_until="domcontentloaded", timeout=60_000)
-        page.get_by_text("作品管理", exact=True).first.wait_for(state="visible", timeout=30_000)
+        page.get_by_text("内容管理", exact=True).or_(
+            page.get_by_text("作品管理", exact=True)
+        ).first.wait_for(state="visible", timeout=30_000)
         published_tab = page.get_by_text("已发布", exact=True).first
         published_tab.wait_for(state="visible", timeout=30_000)
         published_tab.click()
@@ -196,7 +200,17 @@ class DouyinAdapter(BasePlatformAdapter):
     def collect_account(self, payload: dict):
         page = self._page()
         page.goto(self.spec.data_url, wait_until="domcontentloaded", timeout=60_000)
-        page.get_by_text("数据总览", exact=True).wait_for(state="visible", timeout=30_000)
+        try:
+            page.get_by_text("账号总览", exact=True).or_(
+                page.get_by_text("数据总览", exact=True)
+            ).first.wait_for(state="visible", timeout=30_000)
+        except PlaywrightTimeoutError as exc:
+            diagnosis = self.diagnose_page_failure(page, "抖音账号总览未在 30 秒内出现")
+            raise PageDiagnosticError(
+                f"抖音补采未进入账号总览：{diagnosis['operator_message']}；"
+                f"当前页面：{diagnosis['page_url']}；证据：{diagnosis['screenshot_path'] or '截图保存失败'}",
+                diagnosis,
+            ) from exc
         page.bring_to_front()
         challenge = self._challenge_reason(page)
         if challenge:

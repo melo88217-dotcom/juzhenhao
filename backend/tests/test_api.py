@@ -25,8 +25,30 @@ from app import database  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 from app import main as main_module  # noqa: E402
-from app.models import AccountDeviceBinding, Asset, AuditLog, ExecutorCommand, ExecutorNode, IdentityAsset, JobStatus, MobileDevice, PhoneAsset, PlatformAccount, PublishJob, PublishTask, TalentAccountBinding, TalentDeviceBinding, TalentProfile, Video, utc_now  # noqa: E402
+from app.auth import verify_password  # noqa: E402
+from app.models import (  # noqa: E402
+    AccountDeviceBinding,
+    Asset,
+    AuditLog,
+    ExecutorCommand,
+    ExecutorNode,
+    IdentityAsset,
+    InteractionBaseline,
+    InteractionConversationCursor,
+    JobStatus,
+    MobileDevice,
+    PhoneAsset,
+    PlatformAccount,
+    PublishJob,
+    PublishTask,
+    TalentAccountBinding,
+    TalentDeviceBinding,
+    TalentProfile,
+    Video,
+    utc_now,
+)
 from app.services import task_queue  # noqa: E402
+from app.services.desktop_runtime import register_desktop_executor  # noqa: E402
 
 
 def auth_headers(client: TestClient) -> dict[str, str]:
@@ -41,6 +63,22 @@ def auth_headers(client: TestClient) -> dict[str, str]:
 def test_scheduler_runs_blocking_database_work_outside_event_loop() -> None:
     source = pyinspect.getsource(main_module.scheduler_worker)
     assert "asyncio.to_thread" in source
+
+
+def test_desktop_executor_registration_is_stable_and_rotates_token() -> None:
+    database.Base.metadata.create_all(bind=database.engine)
+    with SessionLocal() as db:
+        first_node, first_token = register_desktop_executor(db, name="测试单机执行端", hostname="DESKTOP-A")
+        node_id = first_node.id
+        assert verify_password(first_token, first_node.token_hash)
+
+        second_node, second_token = register_desktop_executor(db, name="测试单机执行端", hostname="DESKTOP-B")
+        assert second_node.id == node_id
+        assert second_node.hostname == "DESKTOP-B"
+        assert second_node.status == "offline"
+        assert second_token != first_token
+        assert verify_password(second_token, second_node.token_hash)
+        assert not verify_password(first_token, second_node.token_hash)
 
 
 def test_dashboard_and_drilldown() -> None:
@@ -254,7 +292,7 @@ def test_manual_sync_and_excel_export() -> None:
         assert exported.content[:2] == b"PK"
 
 
-def test_full_published_sync_queues_explicit_full_reconciliation() -> None:
+def test_full_published_sync_is_disabled() -> None:
     suffix = uuid4().hex
     with TestClient(app) as client:
         headers = auth_headers(client)
@@ -285,18 +323,19 @@ def test_full_published_sync_queues_explicit_full_reconciliation() -> None:
             headers=headers,
         )
 
-        assert response.status_code == 202, response.text
-        with SessionLocal() as db:
-            command = db.get(ExecutorCommand, response.json()["command_id"])
-            assert command is not None
-            assert command.payload["sync_mode"] == "full_published"
-            assert command.payload["latest_known_video_id"] is None
+        assert response.status_code == 409, response.text
+        assert "视频数据监控已关闭" in response.json()["detail"]
 
 
 def test_account_can_be_updated_and_deleted() -> None:
     suffix = uuid4().hex
     with TestClient(app) as client:
         headers = auth_headers(client)
+        node = client.post(
+            "/api/executors",
+            headers=headers,
+            json={"name": f"账号编辑终端-{suffix}"},
+        ).json()
         created = client.post(
             "/api/accounts",
             headers=headers,
@@ -313,11 +352,30 @@ def test_account_can_be_updated_and_deleted() -> None:
         updated = client.patch(
             f"/api/accounts/{account_id}",
             headers=headers,
-            json={"display_name": "已修改账号", "owner_name": "测试负责人"},
+            json={
+                "display_name": "已修改账号",
+                "owner_name": "测试负责人",
+                "group_name": "",
+                "project_name": "",
+                "executor_id": node["id"],
+            },
         )
         assert updated.status_code == 200, updated.text
         assert updated.json()["display_name"] == "已修改账号"
         assert updated.json()["owner_name"] == "测试负责人"
+        assert updated.json()["group_name"] == ""
+        assert updated.json()["project_name"] == ""
+        assert updated.json()["executor_id"] == node["id"]
+
+        invalid_executor = client.patch(
+            f"/api/accounts/{account_id}",
+            headers=headers,
+            json={"display_name": "不应部分保存", "executor_id": "missing-executor"},
+        )
+        assert invalid_executor.status_code == 404, invalid_executor.text
+        unchanged = client.get(f"/api/accounts/{account_id}", headers=headers).json()
+        assert unchanged["display_name"] == "已修改账号"
+        assert unchanged["executor_id"] == node["id"]
 
         deleted = client.delete(f"/api/accounts/{account_id}", headers=headers)
         assert deleted.status_code == 204, deleted.text
@@ -612,7 +670,7 @@ def test_due_publish_task_is_enqueued_once() -> None:
         assert commands[0].payload["platform"] == account["platform"]
 
 
-def test_daily_sync_enqueues_each_unsynced_account_only_once() -> None:
+def test_daily_account_metric_sync_is_disabled() -> None:
     handle = f"daily-sync-{uuid4().hex}"
     with TestClient(app) as client:
         headers = auth_headers(client)
@@ -633,9 +691,8 @@ def test_daily_sync_enqueues_each_unsynced_account_only_once() -> None:
     assert hasattr(task_queue, "enqueue_daily_account_sync")
     with SessionLocal() as db:
         now = utc_now().replace(hour=6, minute=5, second=0, microsecond=0)
-        task_queue.enqueue_daily_account_sync(db, now=now, sync_hour=6)
-        db.commit()
-        first = list(
+        assert task_queue.enqueue_daily_account_sync(db, now=now, sync_hour=6) == 0
+        commands = list(
             db.scalars(
                 select(ExecutorCommand).where(
                     ExecutorCommand.account_id == account_id,
@@ -643,20 +700,7 @@ def test_daily_sync_enqueues_each_unsynced_account_only_once() -> None:
                 )
             )
         )
-        assert len(first) == 1
-        assert first[0].payload["trigger"] == "daily"
-
-        task_queue.enqueue_daily_account_sync(db, now=now + timedelta(minutes=10), sync_hour=6)
-        db.commit()
-        second = list(
-            db.scalars(
-                select(ExecutorCommand).where(
-                    ExecutorCommand.account_id == account_id,
-                    ExecutorCommand.kind == "collect_account",
-                )
-            )
-        )
-        assert len(second) == 1
+        assert commands == []
 
 
 def test_scheduler_tick_reports_queued_work() -> None:
@@ -668,10 +712,302 @@ def test_scheduler_tick_reports_queued_work() -> None:
     assert all(isinstance(value, int) for value in result.values())
 
 
-def test_interaction_scheduler_skips_xiaohongshu_without_creator_inbox() -> None:
+def test_interaction_scheduler_includes_xiaohongshu_web_messages() -> None:
     assert {platform.value for platform in task_queue.INTERACTION_PLATFORMS} == {
-        "douyin", "wechat_channels", "kuaishou",
+        "douyin", "wechat_channels", "xiaohongshu", "kuaishou",
     }
+    assert task_queue.INTERACTION_INTERVAL_MINUTES == 60
+    assert task_queue.INTERACTION_JITTER_MINUTES == 5
+
+
+def test_xiaohongshu_web_message_report_appears_once_in_message_center() -> None:
+    suffix = uuid4().hex
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post(
+            "/api/executors", headers=headers, json={"name": f"小红书消息终端-{suffix}"},
+        ).json()
+        account = client.post("/api/accounts", headers=headers, json={
+            "platform": "xiaohongshu", "handle": f"xhs-message-{suffix}",
+            "display_name": "小红书消息测试账号", "executor_id": node["id"], "tags": [],
+        }).json()
+        executor_headers = {
+            "X-Executor-Id": node["id"],
+            "X-Executor-Token": node["token"],
+        }
+        existing_message = {
+            "platform_message_id": f"xiaohongshu-message-{suffix}",
+            "interaction_type": "direct_message",
+            "sender_name": "咨询客户",
+            "content": "历史消息",
+            "platform_url": "https://www.xiaohongshu.com/chat?channel_id=test",
+            "occurred_at": "2026-09-16T08:00:00+08:00",
+        }
+        new_message = {
+            **existing_message,
+            "platform_message_id": f"xiaohongshu-message-new-{suffix}",
+            "content": "请问这个方案多少钱？",
+            "occurred_at": "2026-09-16T08:05:00+08:00",
+        }
+
+        for messages in ([existing_message], [existing_message, new_message], [existing_message, new_message]):
+            with SessionLocal() as db:
+                command = ExecutorCommand(
+                    executor_id=node["id"], account_id=account["id"],
+                    kind="collect_interactions", status="running", payload={"platform": "xiaohongshu"},
+                )
+                db.add(command)
+                db.commit()
+                command_id = command.id
+            response = client.post(
+                f"/api/executors/commands/{command_id}/report",
+                headers=executor_headers,
+                json={
+                    "status": "completed",
+                    "result": {"messages": messages, "direct_message_scan_complete": True},
+                },
+            )
+            assert response.status_code == 204, response.text
+
+        items = client.get(
+            f"/api/interactions?platform=xiaohongshu&account_id={account['id']}", headers=headers,
+        ).json()
+        assert len(items) == 1
+        assert items[0]["content"] == "请问这个方案多少钱？"
+        assert items[0]["is_read"] is False
+
+
+def test_xiaohongshu_interaction_command_only_requests_private_messages_and_reuses_cursor() -> None:
+    suffix = uuid4().hex
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post(
+            "/api/executors", headers=headers, json={"name": f"小红书游标终端-{suffix}"},
+        ).json()
+        account = client.post("/api/accounts", headers=headers, json={
+            "platform": "xiaohongshu", "handle": f"xhs-cursor-{suffix}",
+            "display_name": "小红书游标测试账号", "executor_id": node["id"], "tags": [],
+        }).json()
+        first_command_id = client.post(
+            f"/api/accounts/{account['id']}/sync", headers=headers,
+        ).json()["command_id"]
+        with SessionLocal() as db:
+            first_command = db.get(ExecutorCommand, first_command_id)
+            assert first_command is not None
+            assert first_command.payload["types"] == ["direct_message"]
+            assert first_command.payload["conversation_cursors"] == {}
+            assert first_command.payload["direct_message_baseline_established"] is False
+            assert first_command.payload["conversation_cursor_baseline_established"] is False
+            first_command.status = "running"
+            db.commit()
+
+        report = client.post(
+            f"/api/executors/commands/{first_command_id}/report",
+            headers={"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]},
+            json={
+                "status": "completed",
+                "result": {
+                    "messages": [{
+                        "platform_message_id": f"xiaohongshu-message-old-{suffix}",
+                        "interaction_type": "direct_message",
+                        "sender_name": "历史客户",
+                        "content": "历史私信",
+                        "occurred_at": "2026-09-16T08:00:00+08:00",
+                    }],
+                    "comment_scan_complete": False,
+                    "direct_message_scan_complete": True,
+                    "private_message_scope": "xiaohongshu_web_chat",
+                    "conversation_cursors": [{
+                        "conversation_id": "conversation-1",
+                        "latest_marker": "marker-1",
+                        "latest_message_id": "native-message-1",
+                    }],
+                },
+            },
+        )
+        assert report.status_code == 204, report.text
+
+        with SessionLocal() as db:
+            cursor = db.get(InteractionConversationCursor, (account["id"], "conversation-1"))
+            assert cursor is not None
+            assert cursor.latest_marker == "marker-1"
+            assert cursor.latest_message_id == "native-message-1"
+
+        second_command_id = client.post(
+            f"/api/accounts/{account['id']}/sync", headers=headers,
+        ).json()["command_id"]
+        with SessionLocal() as db:
+            second_command = db.get(ExecutorCommand, second_command_id)
+            assert second_command is not None
+            assert second_command.payload["direct_message_baseline_established"] is True
+            assert second_command.payload["conversation_cursor_baseline_established"] is True
+            assert second_command.payload["conversation_cursors"] == {
+                "conversation-1": {
+                    "latest_marker": "marker-1",
+                    "latest_message_id": "native-message-1",
+                }
+            }
+
+
+def test_partial_first_xiaohongshu_scan_does_not_advance_baseline_or_cursor() -> None:
+    suffix = uuid4().hex
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post(
+            "/api/executors", headers=headers, json={"name": f"小红书部分扫描终端-{suffix}"},
+        ).json()
+        account = client.post("/api/accounts", headers=headers, json={
+            "platform": "xiaohongshu", "handle": f"xhs-partial-{suffix}",
+            "display_name": "小红书部分扫描账号", "executor_id": node["id"], "tags": [],
+        }).json()
+        command_id = client.post(f"/api/accounts/{account['id']}/sync", headers=headers).json()["command_id"]
+        with SessionLocal() as db:
+            command = db.get(ExecutorCommand, command_id)
+            assert command is not None
+            command.status = "running"
+            db.commit()
+        response = client.post(
+            f"/api/executors/commands/{command_id}/report",
+            headers={"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]},
+            json={
+                "status": "partial",
+                "result": {
+                    "messages": [{
+                        "platform_message_id": f"xiaohongshu-message-partial-{suffix}",
+                        "interaction_type": "direct_message",
+                        "sender_name": "历史客户",
+                        "content": "不完整历史私信",
+                        "occurred_at": "2026-09-16T08:00:00+08:00",
+                    }],
+                    "direct_message_scan_complete": False,
+                    "private_message_scope": "xiaohongshu_web_chat",
+                    "conversation_cursors": [{
+                        "conversation_id": "conversation-partial",
+                        "latest_marker": "marker-partial",
+                    }],
+                },
+            },
+        )
+        assert response.status_code == 204, response.text
+        assert client.get(
+            f"/api/interactions?account_id={account['id']}", headers=headers,
+        ).json() == []
+        with SessionLocal() as db:
+            assert db.get(InteractionBaseline, (account["id"], "direct_messages")) is None
+            assert db.get(
+                InteractionBaseline, (account["id"], "direct_message_conversations")
+            ) is None
+            assert db.get(
+                InteractionConversationCursor, (account["id"], "conversation-partial")
+            ) is None
+
+
+def test_existing_xiaohongshu_account_rebaselines_native_message_ids_after_upgrade() -> None:
+    suffix = uuid4().hex
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post(
+            "/api/executors", headers=headers, json={"name": f"小红书升级基线终端-{suffix}"},
+        ).json()
+        account = client.post("/api/accounts", headers=headers, json={
+            "platform": "xiaohongshu", "handle": f"xhs-upgrade-{suffix}",
+            "display_name": "小红书升级基线账号", "executor_id": node["id"], "tags": [],
+        }).json()
+        with SessionLocal() as db:
+            db.add(InteractionBaseline(
+                account_id=account["id"], baseline_kind="direct_messages",
+            ))
+            db.commit()
+
+        executor_headers = {"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]}
+        historical = {
+            "platform_message_id": f"xiaohongshu-message-native-old-{suffix}",
+            "interaction_type": "direct_message",
+            "sender_name": "历史客户",
+            "content": "升级前已经存在",
+            "occurred_at": "2026-09-16T08:00:00+08:00",
+        }
+
+        def report(messages: list[dict], marker: str) -> None:
+            with SessionLocal() as db:
+                command = ExecutorCommand(
+                    executor_id=node["id"], account_id=account["id"],
+                    kind="collect_interactions", status="running",
+                    payload={"platform": "xiaohongshu"},
+                )
+                db.add(command)
+                db.commit()
+                command_id = command.id
+            response = client.post(
+                f"/api/executors/commands/{command_id}/report",
+                headers=executor_headers,
+                json={
+                    "status": "completed",
+                    "result": {
+                        "messages": messages,
+                        "direct_message_scan_complete": True,
+                        "private_message_scope": "xiaohongshu_web_chat",
+                        "conversation_cursors": [{
+                            "conversation_id": "conversation-upgrade",
+                            "latest_marker": marker,
+                            "latest_message_id": messages[-1]["platform_message_id"],
+                        }],
+                    },
+                },
+            )
+            assert response.status_code == 204, response.text
+
+        report([historical], "marker-old")
+        assert client.get(
+            f"/api/interactions?account_id={account['id']}", headers=headers,
+        ).json() == []
+
+        new_message = {
+            **historical,
+            "platform_message_id": f"xiaohongshu-message-native-new-{suffix}",
+            "content": "升级后新私信",
+        }
+        report([historical, new_message], "marker-new")
+        items = client.get(f"/api/interactions?account_id={account['id']}", headers=headers).json()
+        assert [item["content"] for item in items] == ["升级后新私信"]
+
+
+def test_failed_xiaohongshu_message_login_marks_account_login_invalid() -> None:
+    suffix = uuid4().hex
+    with TestClient(app) as client:
+        headers = auth_headers(client)
+        node = client.post(
+            "/api/executors", headers=headers, json={"name": f"小红书登录失效终端-{suffix}"},
+        ).json()
+        account = client.post("/api/accounts", headers=headers, json={
+            "platform": "xiaohongshu", "handle": f"xhs-login-expired-{suffix}",
+            "display_name": "小红书登录失效账号", "executor_id": node["id"], "tags": [],
+        }).json()
+        with SessionLocal() as db:
+            db_account = db.get(PlatformAccount, account["id"])
+            assert db_account is not None
+            db_account.login_valid = True
+            command = ExecutorCommand(
+                executor_id=node["id"], account_id=account["id"],
+                kind="collect_interactions", status="running", payload={"platform": "xiaohongshu"},
+            )
+            db.add(command)
+            db.commit()
+            command_id = command.id
+
+        response = client.post(
+            f"/api/executors/commands/{command_id}/report",
+            headers={"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]},
+            json={
+                "status": "failed",
+                "result": {},
+                "error_message": "需要人工处理：请先登录小红书网页版",
+                "requires_human_reason": "请在执行端 Chrome 登录后重试",
+            },
+        )
+
+        assert response.status_code == 204, response.text
+        assert client.get(f"/api/accounts/{account['id']}", headers=headers).json()["login_valid"] is False
 
 
 def test_first_douyin_comment_scan_builds_baseline_and_next_scan_only_adds_new_comments() -> None:
@@ -755,14 +1091,14 @@ def test_failed_account_collection_updates_health_and_login_state() -> None:
         )
         assert account_response.status_code == 201, account_response.text
         account_id = account_response.json()["id"]
-        sync_response = client.post(f"/api/accounts/{account_id}/sync", headers=headers)
-        command_id = sync_response.json()["command_id"]
         with SessionLocal() as db:
-            command = db.get(ExecutorCommand, command_id)
-            assert command is not None
-            command.executor_id = node["id"]
-            command.status = "running"
+            command = ExecutorCommand(
+                executor_id=node["id"], account_id=account_id,
+                kind="collect_account", status="running", payload={"platform": "xiaohongshu"},
+            )
+            db.add(command)
             db.commit()
+            command_id = command.id
 
         reported = client.post(
             f"/api/executors/commands/{command_id}/report",
@@ -803,16 +1139,17 @@ def test_successful_account_collection_restores_healthy_login_state() -> None:
                 "tags": [],
             },
         ).json()
-        sync = client.post(f"/api/accounts/{account['id']}/sync", headers=headers).json()
         with SessionLocal() as db:
             db_account = db.get(PlatformAccount, account["id"])
-            command = db.get(ExecutorCommand, sync["command_id"])
-            assert db_account is not None and command is not None
+            assert db_account is not None
             db_account.consecutive_failures = 2
             db_account.health_status = "warning"
             db_account.login_valid = False
-            command.executor_id = node["id"]
-            command.status = "running"
+            command = ExecutorCommand(
+                executor_id=node["id"], account_id=account["id"],
+                kind="collect_account", status="running", payload={"platform": "kuaishou"},
+            )
+            db.add(command)
             db.add(Video(
                 account_id=account["id"],
                 platform_video_id="old-non-published-video",
@@ -821,9 +1158,10 @@ def test_successful_account_collection_restores_healthy_login_state() -> None:
                 is_published=True,
             ))
             db.commit()
+            command_id = command.id
 
         reported = client.post(
-            f"/api/executors/commands/{sync['command_id']}/report",
+                f"/api/executors/commands/{command_id}/report",
             headers={"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]},
             json={
                 "status": "completed",
@@ -872,11 +1210,14 @@ def test_partial_account_collection_saves_metrics_and_keeps_warning_health() -> 
                 "executor_id": node["id"],
             },
         ).json()
-        command_id = client.post(f"/api/accounts/{account['id']}/sync", headers=headers).json()["command_id"]
         with SessionLocal() as db:
-            command = db.get(ExecutorCommand, command_id)
-            command.status = "running"
+            command = ExecutorCommand(
+                executor_id=node["id"], account_id=account["id"],
+                kind="collect_account", status="running", payload={"platform": "douyin"},
+            )
+            db.add(command)
             db.commit()
+            command_id = command.id
 
         response = client.post(
             f"/api/executors/commands/{command_id}/report",
@@ -1102,7 +1443,7 @@ def test_operator_can_confirm_manual_account_login() -> None:
             assert db.get(ExecutorCommand, older_waiting_id).status == "completed"
 
 
-def test_scheduler_uses_business_timezone_for_daily_sync() -> None:
+def test_scheduler_does_not_enqueue_account_metric_sync() -> None:
     handle = f"timezone-sync-{uuid4().hex}"
     with TestClient(app) as client:
         headers = auth_headers(client)
@@ -1133,8 +1474,7 @@ def test_scheduler_uses_business_timezone_for_daily_sync() -> None:
                 ExecutorCommand.kind == "collect_account",
             )
         )
-        assert command is not None
-        assert command.payload["requested_at"].startswith(local_clock.date().isoformat())
+        assert command is None
 
 
 def test_publish_confirmation_records_platform_url() -> None:
@@ -1365,15 +1705,14 @@ def test_collection_schedule_is_visual_config_and_supports_multiple_times() -> N
             schedule_times=["06:30", "14:15"],
         )
         db.commit()
-        assert first_count >= 1
+        assert first_count == 0
         command = db.scalar(
             select(ExecutorCommand).where(
                 ExecutorCommand.account_id == account["id"],
                 ExecutorCommand.kind == "collect_account",
             )
         )
-        assert command is not None
-        assert command.payload["schedule_key"].endswith("@14:15")
+        assert command is None
 
         task_queue.enqueue_daily_account_sync(
             db,
@@ -1389,7 +1728,7 @@ def test_collection_schedule_is_visual_config_and_supports_multiple_times() -> N
                 )
             )
         )
-        assert len(commands) == 1
+        assert commands == []
 
 
 def test_runtime_status_exposes_demo_data_mode() -> None:
@@ -1600,7 +1939,7 @@ def test_binding_account_assigns_existing_queued_commands() -> None:
         assert assigned["executor_id"] == node["id"]
 
 
-def test_video_list_only_shows_published_and_single_refresh_updates_all_metrics() -> None:
+def test_video_list_only_shows_published_and_refresh_is_disabled() -> None:
     suffix = uuid4().hex
     with TestClient(app) as client:
         headers = auth_headers(client)
@@ -1644,39 +1983,10 @@ def test_video_list_only_shows_published_and_single_refresh_updates_all_metrics(
         assert all(item["title"] != "隐藏作品" for item in listed)
 
         refresh = client.post(f"/api/videos/{published_id}/refresh", headers=headers)
-        assert refresh.status_code == 202, refresh.text
-        command_id = refresh.json()["command_id"]
-        node_headers = {"X-Executor-Id": node["id"], "X-Executor-Token": node["token"]}
-        client.post(
-            "/api/executors/heartbeat",
-            headers=node_headers,
-            json={"hostname": "VIDEO-PC", "capabilities": ["collect_video"]},
-        )
-        claimed = client.post("/api/executors/commands/claim", headers=node_headers).json()
-        assert claimed["id"] == command_id
-        assert claimed["payload"]["platform_video_id"] == f"published-{suffix}"
-        report = client.post(
-            f"/api/executors/commands/{command_id}/report",
-            headers=node_headers,
-            json={
-                "status": "completed",
-                "result": {
-                    "videos": [{
-                        "platform_video_id": f"published-{suffix}",
-                        "title": "已发布作品",
-                        "plays": 15000,
-                        "likes": 800,
-                        "comments": 60,
-                        "shares": 20,
-                        "is_published": True,
-                    }]
-                },
-            },
-        )
-        assert report.status_code == 204, report.text
+        assert refresh.status_code == 409, refresh.text
+        assert "视频数据监控已关闭" in refresh.json()["detail"]
         refreshed = next(item for item in client.get("/api/videos?limit=500", headers=headers).json() if item["id"] == published_id)
-        assert (refreshed["plays"], refreshed["likes"], refreshed["comments"], refreshed["shares"]) == (15000, 800, 60, 20)
-        assert refreshed["last_synced_at"] is not None
+        assert (refreshed["plays"], refreshed["likes"], refreshed["comments"]) == (10, 1, 0)
 
 
 def test_delete_publish_task_cleans_jobs_and_executor_commands() -> None:

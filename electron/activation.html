@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>软件激活 · 致雅传媒矩阵管理平台</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; color: #dce8f2; background: radial-gradient(circle at 50% 0%, #123857 0, #071521 48%, #040c14 100%); }
+    .card { width: min(560px, calc(100vw - 44px)); padding: 30px; border: 1px solid #244762; border-radius: 16px; background: rgba(8, 25, 40, .96); box-shadow: 0 30px 90px rgba(0, 0, 0, .46); }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .mark { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid rgba(216, 163, 59, .5); border-radius: 11px; color: #e0b555; font-weight: 800; background: rgba(216, 163, 59, .08); }
+    h1 { margin: 0; font-size: 20px; }
+    .brand p, .intro, .help { color: #8298aa; }
+    .brand p { margin: 4px 0 0; font-size: 12px; }
+    .intro { margin: 25px 0 20px; font-size: 13px; line-height: 1.7; }
+    label { display: block; margin: 16px 0 7px; color: #9bb0c2; font-size: 12px; }
+    .machine-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+    code, textarea { border: 1px solid #294b65; border-radius: 9px; color: #e6f1f8; background: #07131f; }
+    code { min-height: 42px; display: flex; align-items: center; padding: 0 12px; font: 700 15px/1.4 Consolas, monospace; letter-spacing: .06em; }
+    textarea { width: 100%; min-height: 112px; resize: vertical; padding: 12px; outline: none; font: 12px/1.55 Consolas, monospace; }
+    textarea:focus { border-color: #398bc5; box-shadow: 0 0 0 3px rgba(57, 139, 197, .12); }
+    button { min-height: 40px; padding: 0 16px; border: 1px solid #315772; border-radius: 9px; color: #c9d9e5; background: #102b40; cursor: pointer; }
+    button:hover { filter: brightness(1.13); }
+    button:disabled { opacity: .55; cursor: wait; }
+    .primary { border-color: #2f8ed0; color: white; background: #137dc4; }
+    .actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
+    #status { min-height: 20px; margin: 12px 0 0; font-size: 12px; line-height: 1.6; }
+    #status[data-tone="warning"] { color: #e7bc68; }
+    #status[data-tone="error"] { color: #ff8585; }
+    #status[data-tone="success"] { color: #63d6a0; }
+    .help { margin: 18px 0 0; padding-top: 15px; border-top: 1px solid #18354b; font-size: 11px; line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand"><div class="mark">致雅</div><div><h1>软件激活</h1><p>致雅传媒矩阵管理平台 · 单机独立版</p></div></div>
+    <p class="intro">请把此电脑的机器码发给软件提供方，取得与本机绑定的激活码。其他电脑即使复制该激活码也无法使用。</p>
+    <label>本机机器码</label>
+    <div class="machine-row"><code id="machine-code">读取中…</code><button id="copy-machine-code">复制机器码</button></div>
+    <label for="activation-code">激活码</label>
+    <textarea id="activation-code" spellcheck="false" placeholder="请粘贴激活码"></textarea>
+    <p id="status" data-tone="info"></p>
+    <div class="actions"><button id="quit">退出软件</button><button id="activate" class="primary">验证并激活</button></div>
+    <p class="help">激活成功后会自动进入管理平台。同一台电脑重新安装通常可以继续使用原激活码；重装 Windows 或更换主板后可能需要重新授权。</p>
+  </main>
+  <script src="./activation-renderer.js"></script>
+</body>
+</html>

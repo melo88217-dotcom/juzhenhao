@@ -31,11 +31,12 @@ const archiving = ref(false)
 const form = ref({ platform: 'douyin' as Platform, handle: '', display_name: '', group_name: '默认分组', project_name: '致雅品牌矩阵', owner_name: '', executor_id: '' })
 const emptyForm = () => ({ platform: 'douyin' as Platform, handle: '', display_name: '', group_name: '默认分组', project_name: '致雅品牌矩阵', owner_name: '', executor_id: '' })
 const scheduleLabel = computed(() => {
-  if (!collectionSchedule.value?.enabled) return '自动同步已关闭'
-  return `每日 ${collectionSchedule.value.times.join('、')} 自动同步`
+  if (!collectionSchedule.value?.enabled) return '评论/私信监控已关闭'
+  return '评论/私信每 1 小时检查（0–5 分钟错峰）'
 })
 
 const scopeLabel = (scope?: string) => ({ last_7_days: '近7日', lifetime: '累计' })[scope || ''] || ''
+const interactionScope = (account: Account) => account.platform === 'xiaohongshu' ? '网页版私信' : '评论/私信'
 
 const groupOptions = computed(() => [...new Set(accounts.value.map(account => account.group_name).filter(Boolean))]
   .sort((left, right) => left.localeCompare(right, 'zh-CN')))
@@ -61,21 +62,20 @@ async function load() {
   finally { loading.value = false }
 }
 
-async function sync(account: Account, fullPublished = false) {
+async function sync(account: Account) {
   message.value = ''
   error.value = ''
   try {
-    const suffix = fullPublished ? '?full_published=true' : ''
-    const result = await apiFetch<{ command_id: string; status: string; reused: boolean }>(`/accounts/${account.id}/sync${suffix}`, { method: 'POST' })
+    const result = await apiFetch<{ command_id: string; status: string; reused: boolean }>(`/accounts/${account.id}/sync`, { method: 'POST' })
     syncingCommands.value = { ...syncingCommands.value, [account.id]: result.command_id }
     message.value = result.reused
-      ? `「${account.display_name}」已有${fullPublished ? '全量核对' : '补采'}任务正在执行，已继续跟踪进度`
-      : `已将「${account.display_name}」加入${fullPublished ? '已发布作品全量核对' : '补采'}队列`
-    void pollSync(account, result.command_id, 0, fullPublished)
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : '同步请求失败' }
+      ? `「${account.display_name}」已有${interactionScope(account)}检查正在执行，已继续跟踪进度`
+      : `已将「${account.display_name}」加入${interactionScope(account)}检查队列`
+    void pollSync(account, result.command_id)
+  } catch (reason) { error.value = reason instanceof Error ? reason.message : '消息检查请求失败' }
 }
 
-async function pollSync(account: Account, commandId: string, attempt = 0, fullPublished = false) {
+async function pollSync(account: Account, commandId: string, attempt = 0) {
   try {
     const command = await apiFetch<ExecutorCommand>(`/executors/commands/${commandId}`)
     if (['completed', 'partial', 'failed', 'cancelled'].includes(command.status)) {
@@ -83,22 +83,22 @@ async function pollSync(account: Account, commandId: string, attempt = 0, fullPu
       delete next[account.id]
       syncingCommands.value = next
       await load()
-      if (command.status === 'completed') message.value = `「${account.display_name}」${fullPublished ? '全量核对' : '补采'}完成，数据已刷新`
-      else if (command.status === 'partial') message.value = `「${account.display_name}」补采部分成功：${command.requires_human_reason || '部分指标暂无数据'}`
-      else error.value = `「${account.display_name}」补采失败：${command.error_message || command.requires_human_reason || '请到执行终端查看原因'}`
+      if (command.status === 'completed') message.value = `「${account.display_name}」${interactionScope(account)}检查完成`
+      else if (command.status === 'partial') message.value = `「${account.display_name}」消息检查部分完成：${command.requires_human_reason || '部分平台数据暂不可用'}`
+      else error.value = `「${account.display_name}」消息检查失败：${command.error_message || command.requires_human_reason || '请到执行终端查看原因'}`
       return
     }
     if (attempt >= 120) {
-      error.value = `「${account.display_name}」补采仍在执行，请稍后刷新查看`
+      error.value = `「${account.display_name}」消息检查仍在执行，请稍后刷新查看`
       return
     }
     const timer = setTimeout(() => {
       syncPollTimers.delete(timer)
-      void pollSync(account, commandId, attempt + 1, fullPublished)
+      void pollSync(account, commandId, attempt + 1)
     }, 2000)
     syncPollTimers.add(timer)
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '查询补采进度失败'
+    error.value = reason instanceof Error ? reason.message : '查询消息检查进度失败'
   }
 }
 
@@ -153,9 +153,10 @@ async function saveAccount() {
   saving.value = true
   try {
     if (editingAccount.value) {
-      const { executor_id, ...profile } = form.value
-      await apiFetch(`/accounts/${editingAccount.value.id}`, { method: 'PATCH', body: JSON.stringify(profile) })
-      await apiFetch(`/accounts/${editingAccount.value.id}/executor`, { method: 'POST', body: JSON.stringify({ executor_id: executor_id || null }) })
+      await apiFetch(`/accounts/${editingAccount.value.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ ...form.value, executor_id: form.value.executor_id || null }),
+      })
       message.value = `已更新账号「${form.value.display_name}」`
     } else {
       await apiFetch('/accounts', { method: 'POST', body: JSON.stringify({ ...form.value, executor_id: form.value.executor_id || null, tags: [] }) })
@@ -220,7 +221,7 @@ watch(accountScope, () => {
 </script>
 
 <template>
-  <PageHeading title="账号管理" description="集中维护四个平台账号、负责人、登录状态与每日数据同步">
+  <PageHeading title="账号管理" description="集中维护四个平台账号、负责人和消息监控；小红书只读取官方网页版私信">
     <button class="button" @click="load"><RefreshCw :size="14" /> 刷新</button>
     <button class="button primary" @click="openCreate"><Plus :size="14" /> 添加账号</button>
   </PageHeading>
@@ -248,7 +249,7 @@ watch(accountScope, () => {
           <td>{{ compactNumber(account.latest_metrics?.likes) }} / {{ compactNumber(account.latest_metrics?.comments) }}</td>
           <td><span class="health-label" :class="account.health_status"><i />{{ account.health_status === 'healthy' ? '健康' : account.health_status === 'warning' ? '预警' : '离线' }}</span><span v-if="!account.login_valid" class="table-subtitle warning-text">登录尚未验证</span></td>
           <td>{{ formatDate(account.last_synced_at) }}</td>
-          <td><div class="table-actions"><template v-if="!account.archived"><button class="button small" :disabled="Boolean(syncingCommands[account.id])" @click="sync(account)"><RefreshCw :size="12" /> {{ syncingCommands[account.id] ? '同步中' : '补采' }}</button><button v-if="account.platform === 'douyin'" class="button small" :disabled="Boolean(syncingCommands[account.id])" title="完整读取创作者中心已发布列表，并停止展示不在列表中的旧作品" @click="sync(account, true)"><RotateCcw :size="12" /> 全量核对</button><button v-if="!account.login_valid" class="button danger small" :disabled="account.executor_status !== 'online'" :title="account.executor_status === 'online' ? '打开登录窗口' : '请先绑定并启动执行终端'" @click="openLogin(account)"><ShieldAlert :size="12" /> 登录</button><button v-if="!account.login_valid" class="button primary small" @click="confirmLogin(account)"><Check :size="12" /> 确认已登录</button><button class="button small" title="修改账号" @click="openEdit(account)"><Pencil :size="12" /> 修改</button><button class="button small" title="归档账号" @click="archivingAccount = account"><Archive :size="12" /> 归档</button></template><button v-else class="button small" title="恢复账号" @click="restoreAccount(account)"><RotateCcw :size="12" /> 恢复</button><button class="button danger small" title="彻底删除账号" @click="deletingAccount = account"><Trash2 :size="12" /> 彻底删除</button></div></td>
+          <td><div class="table-actions"><template v-if="!account.archived"><button class="button small" :disabled="Boolean(syncingCommands[account.id])" @click="sync(account)"><RefreshCw :size="12" /> {{ syncingCommands[account.id] ? '检查中' : '检查消息' }}</button><button v-if="!account.login_valid" class="button danger small" :disabled="account.executor_status !== 'online'" :title="account.executor_status === 'online' ? '打开登录窗口' : '请先绑定并启动执行终端'" @click="openLogin(account)"><ShieldAlert :size="12" /> 登录</button><button v-if="!account.login_valid" class="button primary small" @click="confirmLogin(account)"><Check :size="12" /> 确认已登录</button><button class="button small" title="修改账号" @click="openEdit(account)"><Pencil :size="12" /> 修改</button><button class="button small" title="归档账号" @click="archivingAccount = account"><Archive :size="12" /> 归档</button></template><button v-else class="button small" title="恢复账号" @click="restoreAccount(account)"><RotateCcw :size="12" /> 恢复</button><button class="button danger small" title="彻底删除账号" @click="deletingAccount = account"><Trash2 :size="12" /> 彻底删除</button></div></td>
         </tr></tbody>
       </table>
     </div>
@@ -264,7 +265,7 @@ watch(accountScope, () => {
         <div class="field"><label>负责人</label><input v-model="form.owner_name" class="input" placeholder="运营负责人" /></div>
         <div class="field"><label>账号分组</label><input v-model="form.group_name" class="input" /></div>
         <div class="field"><label>所属项目</label><input v-model="form.project_name" class="input" /></div>
-        <div class="field span-2"><label>执行终端</label><select v-model="form.executor_id" class="select"><option value="">暂不绑定</option><option v-for="node in executors" :key="node.id" :value="node.id">{{ node.name }} · {{ node.status === 'online' ? '在线' : '离线' }}</option></select><span class="field-help">登录、采集和发布会在绑定的运营电脑上打开 Chrome。</span></div>
+        <div class="field span-2"><label>执行终端</label><select v-model="form.executor_id" class="select"><option value="">暂不绑定</option><option v-for="node in executors" :key="node.id" :value="node.id">{{ node.name }} · {{ node.status === 'online' ? '在线' : '离线' }}</option></select><span class="field-help">登录、消息检查和发布会在绑定的运营电脑上打开 Chrome；小红书消息检查仅进入网页版私信。</span></div>
         <p class="field-help span-2">创建后需在对应执行终端中打开独立浏览器环境，由运营人员扫码登录。系统不会保存平台密码。</p>
       </div>
       <footer class="modal-footer"><button class="button" :disabled="saving" @click="closeForm">取消</button><button class="button primary" :disabled="saving || !form.handle.trim() || !form.display_name.trim()" @click="saveAccount">{{ saving ? '保存中…' : editingAccount ? '保存修改' : '创建账号' }}</button></footer>

@@ -20,16 +20,29 @@ from ..models import (
     PublishTask,
     Role,
     User,
-    Video,
     utc_now,
     ACTIVE_PLATFORMS,
 )
 from ..schemas import AccountCreate, AccountDetail, AccountExecutorBind, AccountOut, AccountUpdate, MetricPoint
 from ..services.executor_status import is_executor_online
+from ..services.task_queue import build_interaction_payload
 from ..services.serializers import account_out
 
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
+
+
+def _assign_account_executor(db: Session, account: PlatformAccount, executor_id: str | None) -> None:
+    if executor_id and not db.get(ExecutorNode, executor_id):
+        raise HTTPException(status_code=404, detail="执行终端不存在")
+    account.executor_id = executor_id
+    for command in db.scalars(
+        select(ExecutorCommand).where(
+            ExecutorCommand.account_id == account.id,
+            ExecutorCommand.status == "queued",
+        )
+    ):
+        command.executor_id = executor_id
 
 
 @router.get("", response_model=list[AccountOut])
@@ -86,6 +99,9 @@ def update_account(
     if not account:
         raise HTTPException(status_code=404, detail="账号不存在")
     changes = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if "executor_id" in payload.model_fields_set:
+        _assign_account_executor(db, account, payload.executor_id)
+        changes.pop("executor_id", None)
     for field, value in changes.items():
         setattr(account, field, value)
     try:
@@ -99,7 +115,7 @@ def update_account(
         action="account.update",
         resource_type="account",
         resource_id=account.id,
-        detail={"fields": sorted(changes)},
+        detail={"fields": sorted(payload.model_fields_set)},
         request=request,
     )
     db.commit()
@@ -243,16 +259,7 @@ def bind_executor(
     account = db.get(PlatformAccount, account_id)
     if not account:
         raise HTTPException(status_code=404, detail="账号不存在")
-    if payload.executor_id and not db.get(ExecutorNode, payload.executor_id):
-        raise HTTPException(status_code=404, detail="执行终端不存在")
-    account.executor_id = payload.executor_id
-    for command in db.scalars(
-        select(ExecutorCommand).where(
-            ExecutorCommand.account_id == account.id,
-            ExecutorCommand.status == "queued",
-        )
-    ):
-        command.executor_id = payload.executor_id
+    _assign_account_executor(db, account, payload.executor_id)
     write_audit(
         db,
         user=user,
@@ -282,51 +289,34 @@ def request_sync(
         raise HTTPException(status_code=409, detail="已归档账号不能发起同步，请先恢复账号")
     if not account.executor_id:
         raise HTTPException(status_code=409, detail="该账号尚未绑定执行终端")
+    if full_published:
+        raise HTTPException(status_code=409, detail="视频数据监控已关闭，当前仅支持评论和私信检查")
     active_command = db.scalar(
         select(ExecutorCommand)
         .where(
             ExecutorCommand.account_id == account.id,
-            ExecutorCommand.kind == "collect_account",
+            ExecutorCommand.kind == "collect_interactions",
             ExecutorCommand.status.in_(("queued", "running")),
         )
         .order_by(ExecutorCommand.created_at.desc())
     )
     if active_command:
-        if full_published and active_command.payload.get("sync_mode") != "full_published":
-            raise HTTPException(status_code=409, detail="当前补采任务结束后，请重新发起全量核对")
         return {"command_id": active_command.id, "status": active_command.status, "reused": True}
-    latest_video_id = None if full_published else db.scalar(
-        select(Video.platform_video_id)
-        .where(
-            Video.account_id == account.id,
-            Video.is_published.is_(True),
-            Video.last_synced_at.is_not(None),
-        )
-        .order_by(Video.published_at.desc())
-        .limit(1)
-    )
     command = ExecutorCommand(
         executor_id=account.executor_id,
         account_id=account.id,
-        kind="collect_account",
-        payload={
-            "platform": account.platform.value,
-            "account_id": account.id,
-            "recent_video_limit": 30,
-            "latest_known_video_id": latest_video_id,
-            "sync_mode": "full_published" if full_published else "recent_published",
-            "requested_at": utc_now().isoformat(),
-        },
+        kind="collect_interactions",
+        payload=build_interaction_payload(db, account),
     )
     db.add(command)
     db.flush()
     write_audit(
         db,
         user=user,
-        action="account.sync.full_published.request" if full_published else "account.sync.request",
+        action="account.interactions.check.request",
         resource_type="executor_command",
         resource_id=command.id,
-        detail={"sync_mode": command.payload["sync_mode"]},
+        detail={"types": command.payload["types"]},
         request=request,
     )
     db.commit()

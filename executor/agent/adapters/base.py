@@ -24,6 +24,12 @@ METRIC_KEYS = {
 }
 
 
+class PageDiagnosticError(RuntimeError):
+    def __init__(self, message: str, diagnostics: dict[str, str]) -> None:
+        super().__init__(message)
+        self.diagnostics = diagnostics
+
+
 def parse_metric_number(value: str) -> int | None:
     normalized = value.strip().replace(",", "").replace("，", "")
     match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*([万亿]?)", normalized)
@@ -208,6 +214,37 @@ class BasePlatformAdapter:
         except Exception:
             screenshot_path = ""
         return {"reason": reason, "page_url": page.url, "screenshot_path": screenshot_path}
+
+    def diagnose_page_failure(self, page: Page, reason: str) -> dict[str, str]:
+        """Capture a minimal, operator-safe diagnosis for a stopped browser command."""
+        try:
+            body_text = page.locator("body").first.inner_text(timeout=3_000)
+        except (PlaywrightTimeoutError, PlaywrightError, AttributeError):
+            body_text = ""
+        try:
+            page_title = page.title()
+        except (PlaywrightTimeoutError, PlaywrightError, AttributeError):
+            page_title = ""
+        current_url = getattr(page, "url", "")
+        challenge = next((item for item in HUMAN_CHALLENGE_TEXT if item in body_text), None)
+        login_markers = ("登录", "登录抖音", "手机扫码", "请先登录")
+        is_login_page = "/login" in current_url.lower() or any(item in body_text for item in login_markers)
+        if is_login_page:
+            state = "login_required"
+            operator_message = "账号登录态已失效或未保存，请在执行端 Chrome 登录后重试"
+        elif challenge:
+            state = "human_verification_required"
+            operator_message = f"检测到平台人工验证（{challenge}），请在执行端 Chrome 完成验证后重试"
+        else:
+            state = "unexpected_page"
+            operator_message = "未进入预期数据页，可能是平台页面改版或访问受限，请查看失败截图"
+        evidence = self._evidence(page, reason)
+        return {
+            **evidence,
+            "page_title": page_title[:120],
+            "state": state,
+            "operator_message": operator_message,
+        }
 
     def check_login(self) -> dict[str, Any]:
         page = self._page()

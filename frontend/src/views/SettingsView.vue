@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Clock3, Database, HardDrive, KeyRound, Plus, Save, ShieldCheck, Trash2, X } from '@lucide/vue'
+import { Clock3, Database, HardDrive, KeyRound, Plus, Save, ShieldCheck, X } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 
 import { apiFetch, getStoredUser } from '../api'
@@ -38,17 +38,6 @@ async function createUser() {
   } catch (reason) { error.value = reason instanceof Error ? reason.message : '创建用户失败' }
 }
 
-function addTime() {
-  if (!schedule.value || schedule.value.times.length >= 8) return
-  const candidate = schedule.value.times.includes('12:00') ? '18:00' : '12:00'
-  schedule.value.times = [...schedule.value.times, candidate].sort()
-}
-
-function removeTime(index: number) {
-  if (!schedule.value || schedule.value.times.length <= 1) return
-  schedule.value.times = schedule.value.times.filter((_, itemIndex) => itemIndex !== index)
-}
-
 async function saveSchedule() {
   if (!schedule.value) return
   savingSchedule.value = true; error.value = ''; scheduleMessage.value = ''
@@ -57,8 +46,8 @@ async function saveSchedule() {
       method: 'PUT',
       body: JSON.stringify({ enabled: schedule.value.enabled, timezone: schedule.value.timezone, times: schedule.value.times }),
     })
-    scheduleMessage.value = '采集计划已保存并立即生效'
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : '采集计划保存失败' }
+    scheduleMessage.value = '监控设置已保存并立即生效'
+  } catch (reason) { error.value = reason instanceof Error ? reason.message : '监控设置保存失败' }
   finally { savingSchedule.value = false }
 }
 </script>
@@ -70,15 +59,13 @@ async function saveSchedule() {
   <div v-if="error" class="error-banner">{{ error }}</div>
   <div v-if="scheduleMessage" class="success-banner">{{ scheduleMessage }}</div>
   <section class="settings-grid">
-    <Panel title="安全与存储" subtitle="首版采用公司局域网私有部署"><div class="setting-cards"><article><ShieldCheck :size="22" /><div><strong>平台密码不入库</strong><span>账号通过执行终端扫码登录，服务端仅保存业务数据。</span></div></article><article><KeyRound :size="22" /><div><strong>会话留在运营电脑</strong><span>浏览器用户目录按账号隔离，由 Windows 权限保护。</span></div></article><article><HardDrive :size="22" /><div><strong>素材本地存储</strong><span>当前使用本地挂载目录，可切换至公司 NAS。</span></div></article><article><Database :size="22" /><div><strong>每日数据快照</strong><span>保留标准化指标和平台原始采集结果。</span></div></article></div></Panel>
+    <Panel title="安全与存储" subtitle="首版采用公司局域网私有部署"><div class="setting-cards"><article><ShieldCheck :size="22" /><div><strong>平台密码不入库</strong><span>账号通过执行终端扫码登录，服务端仅保存业务数据。</span></div></article><article><KeyRound :size="22" /><div><strong>会话留在运营电脑</strong><span>浏览器用户目录按账号隔离，由 Windows 权限保护。</span></div></article><article><HardDrive :size="22" /><div><strong>素材本地存储</strong><span>当前使用本地挂载目录，可切换至公司 NAS。</span></div></article><article><Database :size="22" /><div><strong>历史数据保留</strong><span>既有账号和视频指标仅供查看，不再自动更新。</span></div></article></div></Panel>
     <Panel title="角色权限" subtitle="最小权限原则"><div class="role-list"><div><strong>超级管理员</strong><span>系统配置、执行端注册、全部运营权限</span></div><div><strong>运营主管</strong><span>账号、素材、发布、数据和审计查看</span></div><div><strong>运营人员</strong><span>素材、任务创建、人工发布确认</span></div><div><strong>只读查看</strong><span>仪表盘、账号与视频数据查看</span></div></div></Panel>
   </section>
-  <Panel v-if="schedule" class="schedule-panel" title="数据采集计划" subtitle="自动采集为主，账号页可随时手动补采">
+  <Panel v-if="schedule" class="schedule-panel" title="评论与私信监控" subtitle="启用后每 1 小时检查一次，并加入 0–5 分钟随机错峰">
     <div class="schedule-layout">
-      <label class="schedule-switch"><input v-model="schedule.enabled" type="checkbox" :disabled="currentUser?.role !== 'super_admin'" /><span><strong>启用自动采集</strong><small>{{ schedule.enabled ? '调度器会按下列时间创建采集任务' : '已关闭，仅保留手动补采' }}</small></span></label>
-      <div class="field"><label>业务时区</label><select v-model="schedule.timezone" class="select" :disabled="currentUser?.role !== 'super_admin'"><option value="Asia/Shanghai">中国标准时间（Asia/Shanghai）</option><option value="UTC">UTC</option></select></div>
-      <div class="schedule-times"><div class="schedule-times-header"><span><strong>每日采集时间</strong><small>支持分钟，最多 8 个时间点</small></span><button v-if="currentUser?.role === 'super_admin'" class="button small" :disabled="schedule.times.length >= 8" @click="addTime"><Plus :size="12" /> 添加时间</button></div><div class="time-list"><label v-for="(_, index) in schedule.times" :key="index"><Clock3 :size="14" /><input v-model="schedule.times[index]" class="input" type="time" :disabled="currentUser?.role !== 'super_admin'" /><button v-if="currentUser?.role === 'super_admin'" class="icon-button" :disabled="schedule.times.length <= 1" aria-label="删除时间" @click="removeTime(index)"><Trash2 :size="13" /></button></label></div></div>
-      <div class="schedule-summary"><Clock3 :size="20" /><span><strong>下一次执行</strong><small>{{ schedule.enabled ? formatDate(schedule.next_run_at) : '自动采集已关闭' }}</small></span><button v-if="currentUser?.role === 'super_admin'" class="button primary" :disabled="savingSchedule" @click="saveSchedule"><Save :size="13" />{{ savingSchedule ? '保存中…' : '保存计划' }}</button></div>
+      <label class="schedule-switch"><input v-model="schedule.enabled" type="checkbox" :disabled="currentUser?.role !== 'super_admin'" /><span><strong>启用自动监控</strong><small>{{ schedule.enabled ? '每 1 小时检查评论和私信，并随机错峰 0–5 分钟' : '已关闭自动检查，仍可在账号页手动检查' }}</small></span></label>
+      <div class="schedule-summary"><Clock3 :size="20" /><span><strong>监控范围</strong><small>按平台能力监控评论或私信；小红书仅采集官方网页版私信，不采集账号指标或视频数据</small></span><button v-if="currentUser?.role === 'super_admin'" class="button primary" :disabled="savingSchedule" @click="saveSchedule"><Save :size="13" />{{ savingSchedule ? '保存中…' : '保存设置' }}</button></div>
     </div>
   </Panel>
   <Panel class="members-panel" title="团队成员" :subtitle="`共 ${users.length} 个后台用户`" flush>

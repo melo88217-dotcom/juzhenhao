@@ -18,6 +18,7 @@ from ..models import (
     ExecutorNode,
     ExecutorPairingCode,
     HealthStatus,
+    InteractionConversationCursor,
     InteractionMessage,
     InteractionBaseline,
     InteractionPollingState,
@@ -644,16 +645,41 @@ def report_command(
         state = db.get(InteractionPollingState, command.account_id)
         if state:
             state.last_checked_at = utc_now()
+        if payload.status == "failed":
+            account = db.get(PlatformAccount, command.account_id)
+            failure_text = " ".join(
+                item for item in (payload.error_message, payload.requires_human_reason) if item
+            )
+            if account and any(keyword in failure_text for keyword in ("登录", "扫码", "验证码", "安全验证")):
+                account.login_valid = False
         if payload.status in {"completed", "partial"}:
             comment_scan_complete = bool(payload.result.get("comment_scan_complete"))
+            direct_message_scan_complete = bool(payload.result.get("direct_message_scan_complete"))
+            is_xiaohongshu_web_dm_scan = (
+                payload.result.get("private_message_scope") == "xiaohongshu_web_chat"
+                or command.payload.get("platform") == "xiaohongshu"
+            )
             comment_baseline = db.get(InteractionBaseline, (command.account_id, "comments"))
+            direct_message_baseline = db.get(InteractionBaseline, (command.account_id, "direct_messages"))
+            conversation_cursor_baseline = db.get(
+                InteractionBaseline, (command.account_id, "direct_message_conversations")
+            )
             for message in payload.result.get("messages", []):
                 platform_message_id = str(message.get("platform_message_id") or "").strip()
                 kind = str(message.get("interaction_type") or "")
                 if not platform_message_id or kind not in {item.value for item in InteractionType}:
                     continue
                 is_comment = kind in {InteractionType.comment.value, InteractionType.comment_reply.value}
-                if is_comment:
+                is_xiaohongshu_direct_message = (
+                    kind == InteractionType.direct_message.value and is_xiaohongshu_web_dm_scan
+                )
+                if (
+                    is_xiaohongshu_direct_message
+                    and conversation_cursor_baseline is None
+                    and not direct_message_scan_complete
+                ):
+                    continue
+                if is_comment or is_xiaohongshu_direct_message:
                     exists = db.scalar(select(InteractionSeenItem.id).where(
                         InteractionSeenItem.account_id == command.account_id,
                         InteractionSeenItem.platform_message_id == platform_message_id,
@@ -671,6 +697,10 @@ def report_command(
                 if exists:
                     continue
                 if is_comment and comment_scan_complete and comment_baseline is None:
+                    continue
+                if is_xiaohongshu_direct_message and (
+                    direct_message_baseline is None or conversation_cursor_baseline is None
+                ):
                     continue
                 occurred_at = utc_now()
                 try:
@@ -693,6 +723,40 @@ def report_command(
                 ))
             if comment_scan_complete and comment_baseline is None:
                 db.add(InteractionBaseline(account_id=command.account_id, baseline_kind="comments"))
+            if direct_message_scan_complete and direct_message_baseline is None:
+                db.add(InteractionBaseline(account_id=command.account_id, baseline_kind="direct_messages"))
+            if (
+                is_xiaohongshu_web_dm_scan
+                and direct_message_scan_complete
+                and conversation_cursor_baseline is None
+            ):
+                db.add(InteractionBaseline(
+                    account_id=command.account_id,
+                    baseline_kind="direct_message_conversations",
+                ))
+            if is_xiaohongshu_web_dm_scan and (
+                direct_message_scan_complete or conversation_cursor_baseline is not None
+            ):
+                for item in payload.result.get("conversation_cursors", []):
+                    conversation_id = str(item.get("conversation_id") or "").strip()[:200]
+                    latest_marker = str(item.get("latest_marker") or "").strip()[:200]
+                    latest_message_id = str(item.get("latest_message_id") or "").strip()[:200] or None
+                    if not conversation_id or not latest_marker:
+                        continue
+                    cursor = db.get(
+                        InteractionConversationCursor,
+                        (command.account_id, conversation_id),
+                    )
+                    if cursor is None:
+                        db.add(InteractionConversationCursor(
+                            account_id=command.account_id,
+                            conversation_id=conversation_id,
+                            latest_marker=latest_marker,
+                            latest_message_id=latest_message_id,
+                        ))
+                    else:
+                        cursor.latest_marker = latest_marker
+                        cursor.latest_message_id = latest_message_id
 
     if command.publish_job_id:
         job = db.get(PublishJob, command.publish_job_id)

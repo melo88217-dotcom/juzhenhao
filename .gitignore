@@ -16,6 +16,8 @@ frontend/test-results/
 frontend/vite.config.js
 frontend/vite.config.d.ts
 output/
+release/
+.license-private/
 backend/data/
 backend/backend/data/
 **/data/*.db

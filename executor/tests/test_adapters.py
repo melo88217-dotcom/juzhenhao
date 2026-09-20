@@ -1,3 +1,7 @@
+from pathlib import Path
+
+import pytest
+
 from agent.adapters import ADAPTERS
 from agent.adapters.interactions import extract_interactions
 from agent.adapters.douyin_comments import normalize_douyin_comments, select_recent_douyin_items
@@ -7,6 +11,16 @@ from agent.adapters.douyin_metrics import parse_douyin_home_text
 from agent.adapters.douyin_videos import parse_douyin_work_list
 from agent.adapters.kuaishou_videos import parse_kuaishou_work_list
 from agent.adapters.xiaohongshu_videos import parse_xiaohongshu_note_list
+from agent.adapters.xiaohongshu import (
+    XIAOHONGSHU_MESSAGES_URL,
+    XiaohongshuAdapter,
+    merge_xiaohongshu_chat_messages,
+    normalize_xiaohongshu_chat_history,
+    normalize_xiaohongshu_chat_payload,
+    normalize_xiaohongshu_chat_rows,
+    xiaohongshu_conversation_marker,
+    xiaohongshu_login_required,
+)
 import agent.adapters.kuaishou as kuaishou_adapter
 import agent.adapters.wechat_channels as wechat_channels_adapter
 from agent.adapters.wechat_channels_posts import parse_wechat_channels_post_pages
@@ -82,27 +96,91 @@ def test_douyin_uses_creator_home_for_metrics_and_published_page_for_videos() ->
     assert ADAPTERS["douyin"].published_works_url == "https://creator.douyin.com/creator-micro/content/manage"
 
 
+def test_douyin_content_management_accepts_current_and_legacy_page_labels() -> None:
+    calls: list[object] = []
+
+    class Locator:
+        first = None
+
+        def __init__(self, label: str) -> None:
+            self.label = label
+            self.first = self
+
+        def or_(self, other: "Locator") -> "Locator":
+            calls.append(("or", self.label, other.label))
+            return self
+
+        def wait_for(self, **kwargs: object) -> None:
+            calls.append(("wait", self.label, kwargs))
+
+        def click(self) -> None:
+            calls.append(("click", self.label))
+
+    class Page:
+        def goto(self, url: str, **kwargs: object) -> None:
+            calls.append(("goto", url, kwargs))
+
+        def get_by_text(self, label: str, **_: object) -> Locator:
+            return Locator(label)
+
+        def wait_for_timeout(self, milliseconds: int) -> None:
+            calls.append(("sleep", milliseconds))
+
+        def locator(self, _selector: str) -> Locator:
+            return Locator("body")
+
+    adapter = ADAPTERS["douyin"]("douyin", object())  # type: ignore[arg-type]
+    adapter._challenge_reason = lambda _page: None  # type: ignore[method-assign]
+
+    adapter._open_published_works(Page())  # type: ignore[arg-type]
+
+    assert ("or", "内容管理", "作品管理") in calls
+    assert ("click", "已发布") in calls
+
+
+def test_page_failure_diagnosis_identifies_login_and_saves_evidence(monkeypatch, tmp_path) -> None:
+    class Body:
+        first = None
+
+        def __init__(self) -> None:
+            self.first = self
+
+        def inner_text(self, **_: object) -> str:
+            return "请使用抖音扫码登录"
+
+    class Page:
+        url = "https://creator.douyin.com/login"
+
+        def locator(self, _selector: str) -> Body:
+            return Body()
+
+        def title(self) -> str:
+            return "抖音创作服务平台"
+
+        def screenshot(self, *, path: str, **_: object) -> None:
+            from pathlib import Path
+            Path(path).write_bytes(b"image")
+
+    monkeypatch.setenv("EXECUTOR_EVIDENCE_ROOT", str(tmp_path))
+    adapter = ADAPTERS["douyin"]("douyin", object())  # type: ignore[arg-type]
+
+    diagnosis = adapter.diagnose_page_failure(Page(), "数据总览超时")  # type: ignore[arg-type]
+
+    assert diagnosis["state"] == "login_required"
+    assert "登录态" in diagnosis["operator_message"]
+    assert diagnosis["page_url"] == "https://creator.douyin.com/login"
+    assert Path(diagnosis["screenshot_path"]).is_file()
+
+
 def test_xiaohongshu_uses_current_official_login_page() -> None:
-    assert ADAPTERS["xiaohongshu"].spec.login_url == "https://creator.xiaohongshu.com/login"
-    assert "/data/overview" not in ADAPTERS["xiaohongshu"].spec.login_url
+    assert ADAPTERS["xiaohongshu"].spec.login_url == "https://www.xiaohongshu.com/"
 
 
-def test_xiaohongshu_does_not_collect_from_removed_data_overview_page() -> None:
-    assert ADAPTERS["xiaohongshu"].spec.data_url == "https://creator.xiaohongshu.com/new/home"
-
-
-def test_xiaohongshu_account_metrics_ignore_telemetry_responses() -> None:
-    adapter = ADAPTERS["xiaohongshu"]("xiaohongshu", object())  # type: ignore[arg-type]
-    captured = [
-        ("https://apm-fe.xiaohongshu.com/api/data", {"view_count": 897673}),
-        ("https://t2.xiaohongshu.com/api/v2/collect", {"fans_count": 999}),
-        (
-            "https://creator.xiaohongshu.com/api/galaxy/v2/creator/datacenter/account/base",
-            {"data": {"fans_count": 7, "play_count": 32}},
-        ),
-    ]
-
-    assert adapter._extract_captured_metrics(captured) == {"followers": 7, "plays": 32}
+def test_xiaohongshu_all_general_routes_use_web_home() -> None:
+    spec = ADAPTERS["xiaohongshu"].spec
+    assert spec.login_url == "https://www.xiaohongshu.com/"
+    assert spec.data_url == "https://www.xiaohongshu.com/"
+    assert spec.publish_url == "https://www.xiaohongshu.com/"
 
 
 def test_douyin_combines_title_description_and_topics_for_current_publish_editor() -> None:
@@ -239,6 +317,30 @@ def test_parse_kuaishou_home_metrics_from_authorized_profile() -> None:
         "shares": 9,
     }
     assert parsed["completeness"] == "partial"
+
+
+def test_parse_douyin_home_metrics_with_current_account_overview_label() -> None:
+    text = """
+    首页
+    设计师小美
+    关注\n16\n粉丝\n5\n获赞\n38
+    数据中心
+    统计周期：2026.08.31-2026.09.06
+    最新作品\n账号总览\n近期作品\n直播数据
+    时间\n近7日
+    播放量\n播放量\n1\n较前7日+1
+    主页访问量\n3\n作品点赞\n0\n作品分享\n0\n作品评论\n0
+    """
+
+    parsed = parse_douyin_home_text(text)
+
+    assert parsed["metrics"] == {
+        "followers": 5,
+        "plays": 1,
+        "likes": 38,
+        "comments": 0,
+        "published_count": None,
+    }
 
 
 def test_parse_kuaishou_profile_menu_followers_uses_lifetime_count_not_net_growth() -> None:
@@ -722,95 +824,12 @@ def test_xiaohongshu_list_includes_public_images_and_excludes_private_notes() ->
     assert parsed["videos"][1]["raw_payload"]["content_type"] == "image"
 
 
-def test_xiaohongshu_adapter_supports_full_catalog_and_single_video_refresh() -> None:
-    assert ADAPTERS["xiaohongshu"].published_notes_url.endswith("/new/note-manager")
-    assert "collect_video" in ADAPTERS["xiaohongshu"].__dict__
-
-
-def test_xiaohongshu_single_refresh_marks_private_video_unpublished(monkeypatch) -> None:
+def test_xiaohongshu_disables_account_and_video_metric_collection() -> None:
     adapter = ADAPTERS["xiaohongshu"]("xiaohongshu", object())  # type: ignore[arg-type]
-    monkeypatch.setattr(adapter, "_page", lambda: object())
-    monkeypatch.setattr(adapter, "_fetch_published_notes", lambda *_args, **_kwargs: {
-        "data": {
-            "notes": [{
-                "id": "private-video",
-                "display_title": "已转私密",
-                "type": "video",
-                "tab_status": 1,
-                "permission_code": 1,
-                "visible_time": 1782314670,
-            }],
-            "page": -1,
-        }
-    })
-
-    result = adapter.collect_video({"platform_video_id": "private-video"})
-
-    assert result["videos"] == [{"platform_video_id": "private-video", "is_published": False}]
-
-
-def test_xiaohongshu_published_fetch_tolerates_delayed_next_page() -> None:
-    class Response:
-        url = "https://creator.xiaohongshu.com/api/galaxy/v2/creator/note/user/posted?tab=1&page=0"
-
-        def __init__(self, page: int, note_id: str) -> None:
-            self.page = page
-            self.note_id = note_id
-
-        def json(self) -> dict:
-            return {"data": {"notes": [{"id": self.note_id}], "page": self.page}}
-
-    class Locator:
-        first = None
-
-        def __init__(self, page=None) -> None:
-            self.first = self
-            self.page = page
-
-        def wait_for(self, **_kwargs) -> None:
-            pass
-
-        def click(self) -> None:
-            self.page.callback(Response(1, "first"))
-
-        def evaluate(self, _script: str) -> None:
-            self.page.scrolls += 1
-            if self.page.scrolls == 4:
-                self.page.callback(Response(-1, "second"))
-
-        def inner_text(self, **_kwargs) -> str:
-            return ""
-
-    class Page:
-        url = "https://creator.xiaohongshu.com/new/note-manager"
-
-        def __init__(self) -> None:
-            self.callback = None
-            self.scrolls = 0
-
-        def on(self, _event: str, callback) -> None:
-            self.callback = callback
-
-        def remove_listener(self, *_args) -> None:
-            pass
-
-        def goto(self, *_args, **_kwargs) -> None:
-            pass
-
-        def get_by_text(self, *_args, **_kwargs) -> Locator:
-            return Locator(self)
-
-        def wait_for_timeout(self, *_args) -> None:
-            pass
-
-        def locator(self, selector: str) -> Locator:
-            return Locator(self if selector == "div.content" else None)
-
-    adapter = ADAPTERS["xiaohongshu"]("xiaohongshu", object())  # type: ignore[arg-type]
-    result = adapter._fetch_published_notes(Page(), full_published=True)
-
-    assert [item["id"] for item in result["data"]["notes"]] == ["first", "second"]
-    assert result["data"]["page"] == -1
+    with pytest.raises(RuntimeError, match="监控已关闭"):
+        adapter.collect_account({})
+    with pytest.raises(RuntimeError, match="监控已关闭"):
+        adapter.collect_video({"platform_video_id": "private-video"})
 
 
 class FakePage:
@@ -868,7 +887,203 @@ def test_xiaohongshu_open_login_navigates_to_official_login_page() -> None:
 
     adapter.open_login({})
 
-    assert page.visited_url == "https://creator.xiaohongshu.com/login"
+    assert page.visited_url == "https://www.xiaohongshu.com/"
+
+
+def test_xiaohongshu_chat_payload_normalizes_session_last_message() -> None:
+    messages = normalize_xiaohongshu_chat_payload({"data": {"sessions": [{
+        "channelId": "channel-1",
+        "userInfo": {"nickname": "咨询客户", "avatarUrl": "https://example.com/avatar.jpg"},
+        "lastMessage": {
+            "msgId": "message-1", "content": "请问这个方案多少钱？", "createTime": 1773903072,
+        },
+    }]}})
+
+    assert len(messages) == 1
+    assert messages[0]["platform_message_id"] == "xiaohongshu-message-message-1"
+    assert messages[0]["sender_name"] == "咨询客户"
+    assert messages[0]["content"] == "请问这个方案多少钱？"
+    assert "channel_id=channel-1" in messages[0]["platform_url"]
+
+
+def test_xiaohongshu_chat_payload_ignores_non_session_content_and_message_history() -> None:
+    messages = normalize_xiaohongshu_chat_payload({
+        "feed": [{"id": f"note-{index}", "content": f"笔记正文-{index}"} for index in range(100)],
+        "history": [{"channelId": "channel-1", "msgId": "old-1", "content": "历史私信"}],
+        "sessions": [{
+            "channelId": "channel-1", "unreadCount": 1,
+            "lastMessage": {"msgId": "new-1", "content": "最新私信", "createTime": 1773903072},
+        }],
+    })
+
+    assert [item["platform_message_id"] for item in messages] == ["xiaohongshu-message-new-1"]
+
+
+def test_xiaohongshu_chat_payload_accepts_web_notification_summary_only() -> None:
+    messages = normalize_xiaohongshu_chat_payload({
+        "emoji": [{"text": f"表情-{index}", "title": "emoji", "image_url": "https://example.com/e.png"} for index in range(100)],
+        "notification": {
+            "msg_id": "notice-1", "msg_content": "您收到一条新私信", "msg_time": 1773903072,
+            "unread": 1, "show_alert": True, "visible": True,
+        },
+    })
+
+    assert len(messages) == 1
+    assert messages[0]["platform_message_id"] == "xiaohongshu-message-notice-1"
+    assert messages[0]["sender_name"] == "小红书新消息"
+
+
+def test_xiaohongshu_visible_conversations_replace_generic_notification_fallback() -> None:
+    captured = [{"platform_message_id": "notice", "sender_name": "小红书新消息"}]
+    visible = [{"platform_message_id": "conversation", "sender_name": "General"}]
+
+    assert merge_xiaohongshu_chat_messages(captured, visible) == visible
+    assert merge_xiaohongshu_chat_messages(captured, []) == captured
+
+
+def test_xiaohongshu_visible_chat_rows_have_stable_project_message_ids() -> None:
+    rows = [{
+        "sender": "General", "content": "测试你好", "time": "7月8日",
+        "channel_id": "general", "href": XIAOHONGSHU_MESSAGES_URL, "avatar": None,
+    }]
+
+    first = normalize_xiaohongshu_chat_rows(rows)
+    second = normalize_xiaohongshu_chat_rows([{**rows[0], "time": "12:30"}])
+
+    assert first[0]["platform_message_id"] == second[0]["platform_message_id"]
+    assert first[0]["interaction_type"] == "direct_message"
+    assert first[0]["sender_name"] == "General"
+    assert first[0]["content"] == "测试你好"
+
+
+def test_xiaohongshu_visible_chat_rows_ignore_navigation_unread_badge() -> None:
+    assert normalize_xiaohongshu_chat_rows([{
+        "sender": "1", "content": "消息", "time": "", "channel_id": "", "href": "", "avatar": None,
+    }]) == []
+
+
+def test_xiaohongshu_visible_chat_rows_remove_inline_unread_count() -> None:
+    rows = [{
+        "sender": "General", "content": "小红书测评私信0916 1", "unread_count": "1",
+        "time": "21:53", "channel_id": "", "href": XIAOHONGSHU_MESSAGES_URL, "avatar": None,
+    }]
+
+    message = normalize_xiaohongshu_chat_rows(rows)[0]
+
+    assert message["content"] == "小红书测评私信0916"
+    assert message["platform_message_id"] == normalize_xiaohongshu_chat_rows([{**rows[0], "content": "小红书测评私信0916", "unread_count": ""}])[0]["platform_message_id"]
+
+
+def test_xiaohongshu_conversation_marker_changes_with_latest_row_state() -> None:
+    row = {
+        "conversation_id": "conversation-1",
+        "sender": "咨询客户",
+        "content": "同一段文字",
+        "time": "星期三 21:53",
+        "unread_count": "1",
+    }
+
+    assert xiaohongshu_conversation_marker(row) == xiaohongshu_conversation_marker(dict(row))
+    assert xiaohongshu_conversation_marker(row) != xiaohongshu_conversation_marker({
+        **row, "time": "星期三 21:54", "unread_count": "2",
+    })
+
+
+def test_xiaohongshu_chat_history_keeps_all_inbound_native_ids_and_skips_outgoing() -> None:
+    conversation = {
+        "conversation_id": "conversation-1",
+        "sender": "咨询客户",
+        "avatar": "https://example.com/avatar.jpg",
+    }
+    rows = [{
+        "message_id": "message-1", "store_id": "1", "content_type": "1",
+        "content": "价格多少？", "time": "7月8日 16:29", "outgoing": False,
+    }, {
+        "message_id": "message-2", "store_id": "2", "content_type": "1",
+        "content": "价格多少？", "time": "星期三 21:53", "outgoing": False,
+    }, {
+        "message_id": "message-3", "store_id": "3", "content_type": "1",
+        "content": "已经回复您", "time": "星期三 21:54", "outgoing": True,
+    }]
+
+    messages = normalize_xiaohongshu_chat_history(rows, conversation)
+
+    assert [item["platform_message_id"] for item in messages] == [
+        "xiaohongshu-message-message-1",
+        "xiaohongshu-message-message-2",
+    ]
+    assert [item["content"] for item in messages] == ["价格多少？", "价格多少？"]
+    assert all(item["raw_payload"]["conversation_id"] == "conversation-1" for item in messages)
+    assert messages[1]["occurred_at"].endswith("21:53:00+08:00")
+
+
+def test_xiaohongshu_chat_history_labels_non_text_message() -> None:
+    messages = normalize_xiaohongshu_chat_history([{
+        "message_id": "image-1", "store_id": "4", "content_type": "2",
+        "content": "", "time": "12:30", "outgoing": False,
+    }], {"conversation_id": "conversation-1", "sender": "咨询客户"})
+
+    assert messages[0]["content"] == "[图片消息]"
+    assert messages[0]["platform_message_id"] == "xiaohongshu-message-image-1"
+
+
+def test_xiaohongshu_real_web_dom_selectors_read_conversation_and_bubbles() -> None:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            page = browser.new_page()
+            page.set_content("""
+                <div class="xhs-im-conv-list__scroll">
+                  <div class="xhs-im-conv-item" data-conv-id="conversation-1">
+                    <img class="xhs-im-conv-item__avatar" src="https://example.com/a.jpg">
+                    <span class="xhs-im-conv-item__name">咨询客户</span>
+                    <span class="xhs-im-conv-item__time">星期三</span>
+                    <span class="xhs-im-conv-item__summary-text">连续发了两条</span>
+                    <span class="xhs-im-conv-item__unread">2</span>
+                  </div>
+                </div>
+                <div class="xhs-im-msg-list">
+                  <div class="xhs-im-msg-list__time-divider">星期三 21:53</div>
+                  <div class="chat-item" data-message-id="message-1" data-store-id="1" data-content-type="1">
+                    <div class="chat-item__content chat-item__content--left"><p class="xhs-im-bubble__text">第一条</p></div>
+                  </div>
+                  <div class="chat-item" data-message-id="message-2" data-store-id="2" data-content-type="1">
+                    <div class="chat-item__content chat-item__content--left"><p class="xhs-im-bubble__text">第二条</p></div>
+                  </div>
+                  <div class="chat-item" data-message-id="message-3" data-store-id="3" data-content-type="1">
+                    <div class="chat-item__content chat-item__content--right"><p class="xhs-im-bubble__text">己方回复</p></div>
+                  </div>
+                </div>
+            """)
+
+            conversations = XiaohongshuAdapter._parse_visible_chat_rows(page)
+            history = XiaohongshuAdapter._parse_visible_chat_history(page)
+        finally:
+            browser.close()
+
+    assert conversations == [{
+        "conversation_id": "conversation-1",
+        "sender": "咨询客户",
+        "content": "连续发了两条",
+        "time": "星期三",
+        "href": "https://www.xiaohongshu.com/chat/conversation-1",
+        "channel_id": "conversation-1",
+        "unread_count": "2",
+        "avatar": "https://example.com/a.jpg",
+    }]
+    assert [(item["message_id"], item["content"], item["outgoing"]) for item in history] == [
+        ("message-1", "第一条", False),
+        ("message-2", "第二条", False),
+        ("message-3", "己方回复", True),
+    ]
+
+
+def test_xiaohongshu_web_login_modal_is_detected_without_login_url_redirect() -> None:
+    assert xiaohongshu_login_required(
+        XIAOHONGSHU_MESSAGES_URL,
+        "消息\n登录后查看消息\n手机号登录\n输入验证码",
+    ) is True
+    assert xiaohongshu_login_required(XIAOHONGSHU_MESSAGES_URL, "消息\nGeneral\n测试你好") is False
 
 
 def test_executor_reports_open_login_as_waiting_human(monkeypatch) -> None:
@@ -1041,7 +1256,7 @@ def test_manual_mode_uses_xiaohongshu_official_login_page() -> None:
         "payload": {"platform": "xiaohongshu"},
     })
 
-    assert opened == [("account-xhs", "https://creator.xiaohongshu.com/login")]
+    assert opened == [("account-xhs", "https://www.xiaohongshu.com/")]
 
 
 def test_each_platform_has_an_independent_versioned_adapter() -> None:

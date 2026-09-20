@@ -9,6 +9,32 @@ class ApiRequestError extends Error {
   constructor(message: string, public status = 0) { super(message) }
 }
 
+const fieldLabels: Record<string, string> = {
+  platform: '平台',
+  handle: '平台账号标识',
+  display_name: '账号名称',
+  group_name: '账号分组',
+  project_name: '所属项目',
+  owner_name: '负责人',
+  executor_id: '执行终端',
+}
+
+function formatApiError(detail: unknown, fallback: string) {
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (Array.isArray(detail)) {
+    const messages = detail.flatMap((issue) => {
+      if (!issue || typeof issue !== 'object') return []
+      const { loc, msg } = issue as { loc?: unknown[]; msg?: unknown }
+      if (typeof msg !== 'string' || !msg.trim()) return []
+      const field = Array.isArray(loc) ? loc.at(-1) : undefined
+      const label = typeof field === 'string' ? fieldLabels[field] || field : ''
+      return [label ? `${label}：${msg}` : msg]
+    })
+    if (messages.length) return messages.join('；')
+  }
+  return fallback
+}
+
 const wait = (milliseconds: number) => new Promise(resolve => window.setTimeout(resolve, milliseconds))
 
 export function getToken() {
@@ -27,7 +53,10 @@ export async function login(username: string, password: string) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form,
   })
-  if (!response.ok) throw new Error((await response.json()).detail || '登录失败')
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as { detail?: unknown }
+    throw new Error(formatApiError(payload.detail, '登录失败'))
+  }
   const payload = await response.json()
   localStorage.setItem('zhiyamedia_token', payload.access_token)
   localStorage.setItem('zhiyamedia_user', JSON.stringify(payload.user))
@@ -70,8 +99,8 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<T> {
     throw new ApiRequestError('登录已失效', 401)
   }
   if (!response.ok) {
-    const payload = await response.json().catch(() => ({}))
-    throw new ApiRequestError(payload.detail || `请求失败 (${response.status})`, response.status)
+    const payload = await response.json().catch(() => ({})) as { detail?: unknown }
+    throw new ApiRequestError(formatApiError(payload.detail, `请求失败 (${response.status})`), response.status)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>

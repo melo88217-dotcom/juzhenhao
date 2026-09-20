@@ -59,6 +59,9 @@ a { color: inherit; text-decoration: none; }
 .icon-button:hover { background: var(--surface-2); }
 .notification { position: relative; color: #8ba0b4; }
 .notification span { position: absolute; right: 2px; top: 1px; min-width: 15px; height: 15px; display: grid; place-items: center; padding: 0 3px; border-radius: 10px; background: var(--danger); color: white; font-size: 8px; border: 2px solid #071421; }
+.logout-button { height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid rgba(255, 94, 104, .24); border-radius: 8px; color: #d9a2a7; background: rgba(255, 94, 104, .06); cursor: pointer; }
+.logout-button:hover { color: #fff; border-color: rgba(255, 94, 104, .48); background: rgba(255, 94, 104, .14); }
+.logout-button span { font-size: 10px; }
 .user-menu { position: relative; }
 .user-trigger { gap: 9px; padding: 4px 6px; border: 0; background: none; cursor: pointer; }
 .user-avatar { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: linear-gradient(145deg, #2366aa, #39a8dd); font-size: 12px; font-weight: 700; }

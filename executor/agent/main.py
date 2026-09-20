@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from .adapters import ADAPTERS
+from .adapters.base import PageDiagnosticError
 from .browser import BrowserManager
 from .client import ExecutorClient
 from .config import ExecutorSettings, load_executor_settings
@@ -111,11 +112,26 @@ class ExecutorAgent:
                 self.client.report(command["id"], status="failed", error_message=f"不支持的命令类型：{command['kind']}")
         except Exception as exc:  # The agent must report page/login failures rather than retry blindly.
             logger.exception("Command %s failed", command["id"])
+            diagnostics: dict[str, Any] = exc.diagnostics if isinstance(exc, PageDiagnosticError) else {}
+            if not diagnostics:
+                try:
+                    page = adapter._page()
+                    diagnostics = adapter.diagnose_page_failure(page, str(exc))
+                except Exception:
+                    logger.warning("Unable to capture failure diagnostics for command %s", command["id"], exc_info=True)
+            human_reason = diagnostics.get("operator_message") or "请在执行终端检查登录状态或平台页面变化"
+            error_message = str(exc)
+            if diagnostics and not isinstance(exc, PageDiagnosticError):
+                error_message = (
+                    f"{error_message}；{human_reason}；当前页面：{diagnostics.get('page_url', '')}；"
+                    f"证据：{diagnostics.get('screenshot_path') or '截图保存失败'}"
+                )
             self.client.report(
                 command["id"],
                 status="failed",
-                error_message=str(exc),
-                requires_human_reason="请在执行终端检查登录状态或平台页面变化",
+                result={"failure_diagnostics": diagnostics} if diagnostics else {},
+                error_message=error_message,
+                requires_human_reason=human_reason,
             )
 
     def _process_manual(self, command: dict[str, Any], platform: str, account_id: str) -> None:

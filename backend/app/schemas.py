@@ -88,8 +88,8 @@ class AccountUpdate(BaseModel):
     platform: Platform | None = None
     handle: str | None = Field(default=None, min_length=1, max_length=120)
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
-    group_name: str | None = Field(default=None, min_length=1, max_length=80)
-    project_name: str | None = Field(default=None, min_length=1, max_length=120)
+    group_name: str | None = Field(default=None, max_length=80)
+    project_name: str | None = Field(default=None, max_length=120)
     owner_name: str | None = Field(default=None, max_length=80)
     executor_id: str | None = None
     tags: list[str] | None = None
